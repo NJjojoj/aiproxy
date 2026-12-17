@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "asset": "aiproxy-1.0.0-win-x64.zip",
+  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.0.0-win-x64.zip",
+  "sha256": "63a18a00ad2ab86ff7fa9445faf95fa40abac19a58d00c2b27e2febec8e0e1f9",
+  "size": 154783,
+  "time": "2026-12-17 23:10:25",
+  "notes": "V1.0 正式版：双组分流（AI 组 / 外网组）、真实端点可达性优选、看门狗自愈、地区池分组、规则热重载、Web 控制台、程序自更新；国内站点直连、默认不设系统代理/TUN。"
+}

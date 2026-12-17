@@ -1,0 +1,15 @@
+{
+  "name": "@local/aiproxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "私人专用 · AI 专用分流代理（mihomo 内核）",
+  "main": "aiproxy.py",
+  "files": [
+    "aiproxy.py",
+    "aiproxy.cmd",
+    "rules/",
+    "web/",
+    "tools/",
+    "tw_nodes.yaml"
+  ]
+}

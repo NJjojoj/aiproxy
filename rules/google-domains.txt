@@ -1,0 +1,27 @@
+# aiproxy Google / Gemini 专用域名表（从 ai-domains.txt 拆出）
+# 语法同 ai-domains.txt：@AI-Google 域名 → 走 Google 专组（默认最快，可单独锁地区池）
+# 生效顺序：主表 @DIRECT 例外 → 本文件（@AI-Google 先于 googleapis.com 等父域）→ 主表其余 AI 域名 → 内置通用表
+# ------------------------------------------------------------------
+@AI-Google gemini.google.com
+@AI-Google aistudio.google.com
+@AI-Google generativelanguage.googleapis.com
+@AI-Google generativeai.google
+@AI-Google aiplatform.googleapis.com
+@AI-Google ai.google.dev
+@AI-Google makersuite.google.com
+@AI-Google bard.google.com
+@AI-Google cloudcode-pa.googleapis.com
+@AI-Google alkalimakersuite-pa.googleapis.com
+@AI-Google alkalimakersuite-pa.sandbox.google.com
+@AI-Google geller-pa.googleapis.com
+@AI-Google proactivebackend-pa.googleapis.com
+@AI-Google geminiweb-pa.clients6.google.com
+@AI-Google geminiweb-pa.clients.google.com
+@AI-Google notebooklm.google
+@AI-Google notebooklm-pa.googleapis.com
+@AI-Google deepmind.com
+@AI-Google deepmind.google
+@AI-Google google.ai
+@AI-Google apis.google.com
+@AI-Google accounts.google.com
+@AI-Google autopush-prod-dal-1.sandbox.google.com
