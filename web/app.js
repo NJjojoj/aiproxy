@@ -34,6 +34,7 @@ const TITLES = {
 const OPNAME = {
   start: '启动', stop: '停止', restart: '重启', test: '智能优选', check: '连通检查', reload: '重载配置', subupdate: '更新订阅',
   subadd: '添加订阅', subrm: '删除订阅', subtoggle: '切换订阅', rules: '应用规则', pin: '固定节点', delay: '延迟测速', watchdog: '看门狗',
+  update: '应用更新', pack: '打包', customadd: '添加自建节点',
 };
 const TYPES = { Selector: '手动选择', URLTest: '自动测速', Fallback: '故障切换', LoadBalance: '负载均衡', Relay: '链式', Direct: '直连', Reject: '拦截' };
 const BUILTIN = new Set(['GLOBAL', 'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);   // 内核内置策略组，不在代理页显示
@@ -162,6 +163,12 @@ async function pollJob() {
     if (j.err) toast((OPNAME[j.op] || j.op) + ' 出错：' + j.err, 'bad');
     else toast((OPNAME[j.op] || j.op) + (j.ok === false ? ' 未成功（查看输出）' : ' 完成'), j.ok === false ? 'warn' : 'ok');
     if ((j.out || '').trim() || j.err) UI.showJob(j);
+    if (j.op === 'update' && j.ok) {          // 更新应用完成：自动重启控制台加载新代码
+      toast('更新完成，正在重启控制台…', 'ok');
+      try { await api('/api/restart-console', {}); } catch (e) { /* 控制台即将退出 */ }
+      setTimeout(() => location.reload(), 5000);
+      return;
+    }
     await tick();
     if (['start', 'stop', 'restart', 'test', 'reload', 'subupdate', 'subadd', 'subrm', 'subtoggle', 'rules', 'delay'].includes(j.op)) {
       UI.nodes = []; UI.groups = []; render(UI.page);
@@ -234,6 +241,7 @@ async function loadNodes() {
 /* ---------------------------------------------------------------- 首页 */
 let UI_targets = null;   // {ai:[{name,url,core}], global:[...]}，/api/targets 加载一次，改完刷新
 let UI_tgGroup = 'ai';   // 当前添加目标弹窗所属组
+let UI_subEdit = '';     // 编辑订阅时的原名称（改名校验/替换用；空=新增）
 async function loadTargets() {
   const r = await api('/api/targets');
   if (r.ai && r.global) UI_targets = r;
@@ -455,7 +463,13 @@ function renderGroups() {
   let h = '';
   const isAIGroup = g0 => g0.name === 'AI', isGlobalGroup = g0 => g0.name === 'PROXY';
   const gnames = new Set(UI.groups.map(x => x.name));
-  for (const g of UI.groups) {
+  // 代理页分组卡片顺序：AI 主组 → AI-Google-AUTO（Gemini 专用测速组，排前方便看）→ AI-Google → 其余保持内核顺序
+  const GOP = ['AI', 'AI-Google-AUTO', 'AI-Google'];
+  const ordered = UI.groups.slice().sort((a, b) => {
+    const ia = GOP.indexOf(a.name), ib = GOP.indexOf(b.name);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  for (const g of ordered) {
     if (BUILTIN.has(g.name)) continue;
     const isAI = isAIGroup(g), isGlobal = isGlobalGroup(g), isAuto = g.type === 'URLTest' || g.type === 'Fallback';
     const closed = UI.closed[g.name];
@@ -471,7 +485,10 @@ function renderGroups() {
         const sub = UI.groups.find(x => x.name === n) || {};
         return `<div class="chip pseudo ${sel === n ? 'sel' : ''}" data-act="select" data-name="${esc(n)}" data-group="${esc(g.name)}" title="${esc(n)} · ${TYPES[sub.type] || ''}（当前 ${esc(sub.now || '—')}）"><div class="nm">${esc(n)}</div><span class="dl g">${sub.now && sub.now !== n ? '→' : ''}</span></div>`;
       }).join('');
-      chips = subChips + (nodes.filter(n => g.all.includes(n.name)).map(n => chipHtml(n, sel, s.pinned, false)).join('') || (subChips ? '' : '<div class="mut" style="font-size:12px">该组没有匹配的节点</div>'));
+      const isGoogle = g.name === 'AI-Google';
+      chips = subChips + (nodes.filter(n => g.all.includes(n.name)).map(n => isGoogle
+        ? chipHtml(n, sel, s.google_pinned, true, 'AI-Google')
+        : chipHtml(n, sel, s.pinned, false)).join('') || (subChips ? '' : '<div class="mut" style="font-size:12px">该组没有匹配的节点</div>'));
     }
     h += `<div class="group ${closed ? 'closed' : ''}" data-group="${esc(g.name)}">
       <div class="group-head" data-act="group-toggle" data-name="${esc(g.name)}">
@@ -747,10 +764,11 @@ async function renderEnvTable(el) {
     <div class="mut" style="font-size:12px;margin-top:8px">仅命令级临时指定，用完即清；不写全局环境变量、不改系统代理。</div>`;
 }
 function openSubDialog(name, url) {
+  UI_subEdit = name || '';
   modal(name ? '编辑订阅' : '添加订阅',
     `<div class="mut" style="margin-bottom:10px;font-size:12px">支持 Clash/clash.meta YAML、base64 / share-link 订阅、机场订阅链接（自动读取流量与到期）；<code>file:sub.yaml</code> 指程序目录下的本地文件。</div>
      <div class="row" style="align-items:stretch;flex-direction:column"><input class="input w" id="sub-name" placeholder="名称（留空按文件名）" value="${esc(name || '')}"><input class="input w" id="sub-url" placeholder="https://… 或 file:xxx.yaml" value="${esc(url || '')}"></div>`,
-    '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="subadd">添加并拉取</button>');
+    '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="subadd">' + (name ? '保存并拉取' : '添加并拉取') + '</button>');
   setTimeout(() => { const u = $('#sub-url'); if (u) { u.focus(); u.addEventListener('keydown', e => { if (e.key === 'Enter') document.querySelector('[data-act="subadd"]').click(); }); } }, 50);
 }
 
@@ -852,7 +870,7 @@ document.addEventListener('click', async e => {
   }
   if (act === 'copy') { UI.copy(d.copy, el); return; }
   if (act === 'core') { runJob(d.on === '1' ? 'start' : 'stop'); return; }
-  if (['start', 'stop', 'restart', 'test', 'check', 'reload', 'subupdate', 'verify', 'clearbad', 'delayall'].includes(act)) {
+  if (['start', 'stop', 'restart', 'test', 'check', 'checkfull', 'reload', 'subupdate', 'verify', 'verify-global', 'clearbad', 'delayall'].includes(act)) {
     if (act === 'verify') { el.disabled = true; const r = await api('/api/verify'); el.disabled = false; if (r.error || r.ok === false) toast('验证失败：' + (r.error || '未运行'), 'bad'); else { toast('验证完成', 'ok'); await tick(); } return; }
     if (act === 'verify-global') { el.disabled = true; const r = await api('/api/verify?global=1'); el.disabled = false; if (r.error || r.ok === false) toast('外网验证失败：' + (r.error || '未运行'), 'bad'); else { toast('外网验证完成：' + (r.ok ? '可用' : '不可用'), r.ok ? 'ok' : 'bad'); await tick(); } return; }
     if (act === 'clearbad') { await api('/api/clearbad', {}); toast('黑名单已清除', 'ok'); await tick(); return; }
@@ -869,13 +887,15 @@ document.addEventListener('click', async e => {
     const body = { name }; if (group) body.group = group;
     const r = await api('/api/select', body);
     if (r.ok === false) { toast('选用失败：' + JSON.stringify(r.error), 'bad'); return; }
-    toast((group === 'PROXY' ? '外网组 ' : '') + (name === 'AUTO' ? '已切回自动选择' : '已选用 ' + name + '（已固定）' + (name === 'FALLBACK' || name === 'DIRECT' ? '' : '，建议点「智能优选」复核')), 'ok');
+    const gpre = group === 'PROXY' ? '外网组 ' : group === 'AI-Google' ? 'Google 专组 ' : '';
+    const autoSel = ['AUTO', 'AI-Google-AUTO', 'PROXY-AUTO'].includes(name);
+    toast(gpre + (autoSel ? '已切回自动选择' : '已选用 ' + name + '（已固定）' + (name === 'FALLBACK' || name === 'DIRECT' ? '' : '，建议点「智能优选」复核')), 'ok');
     UI.groups = []; UI.nodes = []; await loadNodes(); if (UI.page === 'proxies') renderGroups(); await tick(); return;
   }
   if (act === 'subtoggle') { runJob('subtoggle', { name: d.name, enabled: d.on === '1' }); return; }
-  if (act === 'subupdate-one') { runJob('subupdate'); return; }
+  if (act === 'subupdate-one') { runJob('subupdate', { name: d.name }, '更新「' + d.name + '」'); return; }
   if (act === 'subadd-open') { openSubDialog(d.name && d.url ? d.name : '', d.url || ''); return; }
-  if (act === 'subadd') { const url = ($('#sub-url').value || '').trim(); if (!url) { toast('请填订阅链接', 'warn'); return; } UI.closeModal(); runJob('subadd', { url, name: ($('#sub-name').value || '').trim() || undefined }); return; }
+  if (act === 'subadd') { const url = ($('#sub-url').value || '').trim(); if (!url) { toast('请填订阅链接', 'warn'); return; } const nm = ($('#sub-name').value || '').trim(); UI.closeModal(); runJob('subadd', { url, name: nm || undefined, orig: UI_subEdit || undefined }); return; }
   if (act === 'subrm') { if (!confirm('删除订阅「' + d.name + '」？缓存的节点文件也会删掉。')) return; runJob('subrm', { name: d.name }); return; }
   if (act === 'repoadd') { runJob('repoadd', { file: d.file }); return; }
   if (act === 'customadd-open') { openCustomDialog(); return; }
@@ -953,8 +973,9 @@ document.addEventListener('click', async e => {
   if (act === 'dns-fakeip') {
     const r = await api('/api/settings', { dns_fake_ip: d.on === '1' });
     if (r.error) { toast('fake-ip 设置失败：' + r.error, 'bad'); return; }
-    toast('DNS 设置已保存，重启内核生效', 'ok');
     UI.homeSig = '';
+    if (r.restart_needed) { toast('DNS 设置已保存，正在重启内核…', 'ok'); runJob('restart'); }
+    else toast('DNS 设置已保存', 'ok');
     await tick(); return;
   }
   if (act === 'rule-toggle') {
@@ -966,17 +987,15 @@ document.addEventListener('click', async e => {
   }
   if (act === 'update-check') { el.disabled = true; el.textContent = '检查中…'; const r = await api('/api/version?force=1'); el.disabled = false; el.textContent = '检查更新'; if (r.error) toast('检查失败：' + r.error, 'bad'); else { const u = updateInfo(r); toast(u.hasNew ? '发现新版 ' + u.ver : '已是最新 ' + (r.app_version || ''), u.hasNew ? 'ok' : 'warn'); await tick(); } return; }
   if (act === 'update-apply') {
-    if (!confirm('将下载并应用最新版，覆盖当前程序文件（旧版自动备份到程序目录 run\\backup）。内核会重启。确定？')) return;
-    const r = await api('/api/update', { apply: true });
-    if (r && r.ok) { toast('更新完成，正在重启内核与控制台…', 'ok'); setTimeout(() => location.reload(), 1500); }
-    else toast('更新失败：' + ((r && r.error) || '未知'), 'bad');
+    if (!confirm('将下载并应用最新版，覆盖当前程序文件（旧版自动备份到程序目录 run\\backup）。完成后自动重启控制台，内核会重启。确定？')) return;
+    runJob('update', { apply: true });
     return;
   }
-  if (act === 'pack') { el.disabled = true; const r = await api('/api/pack', {}); el.disabled = false; if (r && r.ok) toast('已打包：' + r.zip, 'ok'); else toast('打包失败：' + ((r && r.error) || '未知'), 'bad'); await tick(); return; }
+  if (act === 'pack') { runJob('pack'); return; }
   if (act === 'restart-console') {
     const r = await api('/api/restart-console', {});
-    if (r && r.ok) { toast('控制台已重启（内核未断）', 'ok'); setTimeout(() => location.reload(), 1200); }
-    else toast('重启失败：' + ((r && r.error) || '未知'), 'bad');
+    if (r && r.started) { toast('控制台正在重启（内核不断），稍后自动刷新页面…', 'ok'); setTimeout(() => location.reload(), 4500); }
+    else toast('重启失败：' + ((r && (r.error || (r.busy ? '另一个操作正在进行：' + (OPNAME[r.busy] || r.busy) : ''))) || '未知'), 'bad');
     return;
   }
 });
