@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0",
-  "asset": "aiproxy-1.0.0-win-x64.zip",
-  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.0.0-win-x64.zip",
-  "sha256": "3130e25774a9bbbe7925ad26df0b3448ecda2c86f3211157fce87dbd0af38ebc",
-  "size": 156521,
-  "time": "2026-12-18 11:34:36",
-  "notes": "双组分流（AI 组 / 外网组）、内置外网域名表、规则开关、程序自更新、窗口尺寸可调；系统代理排除列表补国内模型平台直连；订阅更新直连优先避免 CDN 缓存旧版，默认源按 URL 去重；修 Claude Cloudflare 403 挑战被误判为节点不可用；修命令行优选与 GUI 并存时旧内存状态覆盖磁盘新状态、控制台节点/验证结果显示陈旧；关闭不必要的 geo 库自动更新以消除启动噪音；新增 Simular/box（simular.ai）与 Sai API（sai.work）走 AI 组；国内模型直连清单扩充至通义千问/混元/元宝/文心/可灵/Kimi；补齐 geosite 数据消除内核启动 GEO 报错噪音；更新清单优先经代理取最新 raw，避免 CDN 缓存旧版误报降级；首启自动补齐 geosite 数据（失败忽略，不阻塞启动）；修内核自愈守护连败计数失效（改为同步直调启动、按真实结果累计连败，5 连败退避 5 分钟，避让进行中的长操作，空固定节点不再写坏 bad 表）；国内直连补文心 wenxin.baidu.com、百炼 bailian.aliyun.com、即梦/剪映 jianying.com；海外补 Agents Anywhere（agents-anywhere.com）与 Magpie 官网 usemagpie.ai 走 AI 组；系统代理排除列表补 baidu.com、jianying.com；坏节点黑名单加 30 分钟 TTL 自动释放，临时失败不再被永久拉黑；清理内置通用表重复的 spotify/pixiv 规则条目；新增 Gemini 专用测速组 AI-Google-AUTO（按 gemini.google.com 实测延迟选节点，修复 Gemini 偶发连不上），看门狗轻探测补测 Gemini，智能优选同步锁定 AI-Google 组；默认订阅名改为 GitHub精选 / 本地台湾节点；默认验证目标按常用顺序 Muse → Google → GitHub 排列"
+  "version": "1.1.2",
+  "asset": "aiproxy-1.1.2-win-x64.zip",
+  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.2-win-x64.zip",
+  "sha256": "a754ca94e86b6bd0f5a2a9a3c2e250a746cbdee81e03f7336e076753a8d0e686",
+  "size": 527794,
+  "time": "2026-12-18 18:30:16",
+  "notes": "V1.1.2 修复「控制台自己关了」：窗口守护原先靠按标题枚举窗口判断界面是否还在，WebView2 初始化期标题未就绪、又多了个 1×1 辅助窗口，会连续认不到；3 秒后判成关窗，还用树杀清理宿主——宿主是后端父进程，结果连自己一起被杀，表现为窗口起来十几秒就消失、系统代理跟着断。现在改成按宿主进程存活判断（最小化到托盘算在），收尾不再树杀、不杀自己。同版加改动类接口访问日志（[api] 行写进 logs\\gui.out.log），系统代理这类开关谁点的、几点点的，事后能直接查。V1.1.1：订阅源扩到 6 个（GitHub精选 / ermaozi 聚合 442 节点 / Anaers 大池 / rip / Pawdroid / freefq），默认启用前两个，订阅下载走 CDN 快路径不再卡 BUSY；新池 809 节点实测 ChatGPT / Claude / Muse / AI Studio / Codex 全通。V1.1：控制台本体化，界面由内置 WebView2 宿主 aiproxy.exe 承载，双击即开窗，不再借 Edge、不闪 cmd 黑框；单实例复用窗口，最小化到托盘后双击找回；窗口几何记忆；重启控制台先收旧窗再拉新窗；关窗只退界面，内核与系统代理继续；fake-ip 白名单（Muse/OpenAI/Anthropic/Gemini）"
 }
