@@ -2111,7 +2111,7 @@ def build_core_config():
         # 注意：成员里不能出现 GROUP（AI 组已把 AI-Google 列为自己成员，互相引用会被内核判环）
         # 顺序很关键：AI-Google-AUTO 放第一个，select 组默认取首项，否则会默认落到某个可能已死的地区池
         {'name': GROUP_AI_GOOGLE_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names,
-         'url': 'https://gemini.google.com/', 'expected-status': '200-399',
+         'url': 'https://gemini.google.com/', 'expected-status': '200',
          'interval': 300, 'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_AI_GOOGLE, 'type': 'select',
          'proxies': [GROUP_AI_GOOGLE_AUTO] + custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO] + google_members + ['DIRECT'],
