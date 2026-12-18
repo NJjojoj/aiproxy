@@ -25,3 +25,23 @@
 @AI-Google apis.google.com
 @AI-Google accounts.google.com
 @AI-Google autopush-prod-dal-1.sandbox.google.com
+# ---- 2026-12-18：Gemini 网页登录整站同出口（避免 Google 各域名落到不同节点，出口 IP 中途变化触发 /sorry 异常流量拦截）----
+# 覆盖登录页、静态资源、验证码、账号中心、Google 主域及常见地区域
+@AI-Google google.com
+@AI-Google google.com.hk
+@AI-Google google.com.tw
+@AI-Google google.co.jp
+@AI-Google google.co.uk
+@AI-Google google.de
+@AI-Google google.com.sg
+@AI-Google gstatic.com
+@AI-Google googleusercontent.com
+@AI-Google googleapis.com
+@AI-Google ggpht.com
+@AI-Google gvt1.com
+@AI-Google gvt2.com
+@AI-Google recaptcha.net
+@AI-Google clients6.google.com
+@AI-Google clients.google.com
+@AI-Google accounts.youtube.com
+@AI-Google g.co
