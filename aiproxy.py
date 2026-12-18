@@ -84,6 +84,7 @@ GROUP_G = 'PROXY'              # 外网通用组（Google 搜索 / YouTube / Git
 GROUP_G_AUTO = 'PROXY-AUTO'
 GROUP_G_FB = 'PROXY-FALLBACK'
 GROUP_AI_GOOGLE = 'AI-Google'  # Google / Gemini 专用组：默认跟最快节点，也可单独锁一个国家/地区（可改，不满意随时换）
+GROUP_AI_GOOGLE_AUTO = 'AI-Google-AUTO'  # Gemini 专用测速组：健康检查直接打 gemini.google.com，只选真正能通 Gemini 的节点
 # 地区池：节点名里出现该地区标识就归入 AI-<CODE> 组（只对订阅里真实存在的地区建组，避免空组）
 # 用途：① Google/Gemini 单独锁地区 ② 其余 AI 想换国家时手动挑
 AI_POOLS = [
@@ -135,7 +136,7 @@ REPO_PROG = REPO_RAW
 # 订阅源仓库（节点订阅产物，独立于程序仓库：多源聚合 → Actions 定时测活 → 单一全量订阅）
 SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
 REPO_SUBS = [
-    {'name': '仓库-订阅', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
+    {'name': 'GitHub精选', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
 ]
 # 节点名含这些地区码就不进 AI 池（Google/OpenAI/Anthropic 对香港出口返回 400 User location is not supported）
 REGION_PAT = {
@@ -169,12 +170,15 @@ DEFAULTS = {
 }
 
 VERIFY = [
-    ('Google 204', 'https://www.gstatic.com/generate_204'),
+    # 默认顺序按主人常用优先级：Muse → Google（Gemini / AI Studio）→ GitHub → 其余
+    ('Muse AI', 'https://muse.ai/'),
+    ('Gemini API', 'https://generativelanguage.googleapis.com/v1beta/models'),
     ('Gemini 网页', 'https://gemini.google.com/'),
+    ('GitHub', 'https://github.com/'),
     ('ChatGPT 网页', 'https://chatgpt.com/'),
     ('Claude 网页', 'https://claude.ai/'),
     ('AI Studio', 'https://aistudio.google.com/'),
-    ('GitHub', 'https://github.com/'),
+    ('Google 204', 'https://www.gstatic.com/generate_204'),
 ]
 VERIFY_CORE = [0, 1, 2]  # 已废弃：core 项改由 config.verify_ai 的 core 标志动态决定（core_indices('ai')），保留仅供旧脚本引用
 
@@ -1988,7 +1992,7 @@ def build_rules():
     if rs.get('ai', True):
         if not os.path.exists(RULES_PATH):
             write_default_rules()
-        known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_AI_GOOGLE, 'DIRECT', 'REJECT'}
+        known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_AI_GOOGLE, GROUP_AI_GOOGLE_AUTO, 'DIRECT', 'REJECT'}
 
         def _read_rules(rp):
             if not os.path.exists(rp):
@@ -2102,11 +2106,16 @@ def build_core_config():
         {'name': GROUP_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
          'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True, **ai_extra},
-        # Google / Gemini 专组：默认跟 GROUP_AUTO（最快），要锁地区就手动点 AI-JP / AI-US … 池
+        # Google / Gemini 专组：默认跟 AI-Google-AUTO（按 gemini.google.com 实测延迟选节点；AUTO 组按 gstatic 204 选，
+        # 曾出现最快节点能通 gstatic 但连 Gemini 超时导致 Gemini 不可用）；也可手动锁地区池或单节点
         # 注意：成员里不能出现 GROUP（AI 组已把 AI-Google 列为自己成员，互相引用会被内核判环）
-        # 顺序很关键：AUTO 放第一个，select 组默认取首项，否则会默认落到某个可能已死的地区池
+        # 顺序很关键：AI-Google-AUTO 放第一个，select 组默认取首项，否则会默认落到某个可能已死的地区池
+        {'name': GROUP_AI_GOOGLE_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names,
+         'url': 'https://gemini.google.com/', 'expected-status': '200-399',
+         'interval': 300, 'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_AI_GOOGLE, 'type': 'select',
-         'proxies': [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO] + google_members + ['DIRECT']},
+         'proxies': [GROUP_AI_GOOGLE_AUTO] + custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO] + google_members + ['DIRECT'],
+         'use': names, **ai_extra},
         {'name': GROUP_G, 'type': 'select', 'proxies': custom_names + [GROUP_G_AUTO, GROUP_G_FB, GROUP_AUTO, 'DIRECT'], 'use': names},
         {'name': GROUP_G_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
          'tolerance': 80, 'lazy': True},
@@ -2389,6 +2398,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             break
         verified += 1
         select_node(n['name'])
+        select_node(n['name'], GROUP_AI_GOOGLE)   # Gemini 走 AI-Google 组：验证候选节点时同步切过去，测的才是这个节点本身
         res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
         ok = node_ok_for_ai(res, checks_ai)
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
@@ -2411,7 +2421,9 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     if not passed:
         # 退回自动选择
         select_node(GROUP_AUTO)
+        select_node(GROUP_AI_GOOGLE_AUTO, GROUP_AI_GOOGLE)   # Gemini 组回到按 gemini.google.com 实测选出的最快节点
         st['pinned'] = ''
+        st['google_pinned'] = ''
         st['backup'] = []
         st['gemini_region'] = ''
         st['claude_region'] = ''
@@ -2429,6 +2441,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         passed.sort(key=lambda x: (-x['kbps'], x['delay']))
         chosen = passed[0]
         select_node(chosen['name'])
+    select_node(chosen['name'], GROUP_AI_GOOGLE)   # AI-Google 组锁到同一个节点，避免 Gemini 仍走旧的 AUTO 选出的坏节点
     # 最终节点全量复验（6 个端点），结果进 status / 控制台
     full = verify_via_proxy(None, timeout=10)
     st['last_verify'] = verify_public(full)
@@ -2436,6 +2449,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     st['claude_region'] = full.get('_claude', '')
     st['exit_geo'] = full.get('_geo', '')
     st['pinned'] = chosen['name']
+    st['google_pinned'] = chosen['name']
     st['backup'] = [n['name'] for n in passed[1:4]]
     save_state()
     if verbose:
@@ -2673,6 +2687,13 @@ def cmd_reload():
             st['global_pinned'] = ''
             save_state()
             print('外网组原固定节点已不在订阅里，切回 %s' % GROUP_G_AUTO)
+    if st.get('google_pinned'):
+        r = select_node(st['google_pinned'], GROUP_AI_GOOGLE)
+        if r is False or (isinstance(r, dict) and r.get('message')):
+            select_node(GROUP_AI_GOOGLE_AUTO, GROUP_AI_GOOGLE)
+            st['google_pinned'] = ''
+            save_state()
+            print('Google 专组原固定节点已不在订阅里，切回 %s' % GROUP_AI_GOOGLE_AUTO)
     print('热重载完成：%d 条规则（内核已载入 %d 条），%d 个订阅源，当前节点 %s / 外网组 %s' % (
         len(conf['rules']), n, len(conf['proxy-providers']), current_selection()[0], current_selection(GROUP_G)[0]))
     return True
@@ -2728,10 +2749,15 @@ def cmd_select(name, group=None):
         print('外网组已固定：%s   %s' % (name, '  '.join('%s=%s' % (tv_g[i][0].split(' ')[0], res.get(tv_g[i][0], (0, 0))[0]) for i in core_indices('global', tv_g))))
         return True
     tv_a = verify_targets('ai')
-    st['pinned'] = name
-    save_state()
+    if group == GROUP_AI_GOOGLE:
+        # 只改 Gemini 专组：不动 AI 主组锁
+        st['google_pinned'] = '' if name in (GROUP_AI_GOOGLE_AUTO, GROUP_AUTO, GROUP_FB, GROUP_G_AUTO) else name
+        save_state()
+    else:
+        st['pinned'] = name
+        save_state()
     res = verify_via_proxy(core_indices('ai', tv_a), timeout=12, checks=tv_a)
-    print('已固定：%s   %s' % (name, '  '.join('%s=%s' % (tv_a[i][0].split(' ')[0], res.get(tv_a[i][0], (0, 0))[0]) for i in core_indices('ai', tv_a))))
+    print(('Google 专组已固定：' if group == GROUP_AI_GOOGLE else '已固定：') + '%s   %s' % (name, '  '.join('%s=%s' % (tv_a[i][0].split(' ')[0], res.get(tv_a[i][0], (0, 0))[0]) for i in core_indices('ai', tv_a))))
     print('Gemini API 出口地区：%s %s' % (REGION_TEXT.get(res.get('_region', ''), res.get('_region')), res.get('_geo') or ''))
     if '_claude' in res:
         print('Claude 网页可用性：%s %s' % (CLAUDE_TEXT.get(res.get('_claude', ''), res.get('_claude')), res.get('_claude_note') or ''))
@@ -3153,10 +3179,12 @@ def status_payload():
     running = 'version' in v and pid_alive(read_pid())
     now, nodes, mode = '', [], 'rule'
     gnow = ''
+    ggnow = ''
     if running:
         try:
             now, _ = current_selection()
             gnow, _ = current_selection(GROUP_G)
+            ggnow, _ = current_selection(GROUP_AI_GOOGLE)
             nodes = all_nodes()
             mode = core_mode()
         except Exception:
@@ -3175,6 +3203,7 @@ def status_payload():
         'port': c['port'], 'api_port': c['api_port'], 'web_port': c['web_port'],
         'selected': now, 'pinned': st.get('pinned', ''), 'backup': st.get('backup', []), 'bad': st.get('bad', {}),
         'global_selected': gnow, 'global_pinned': st.get('global_pinned', ''), 'global_backup': st.get('global_backup', []),
+        'google_selected': ggnow, 'google_pinned': st.get('google_pinned', ''),
         'bad_global': st.get('bad_global', {}),
         'global_verify': {k: list(v) for k, v in (st.get('global_verify') or {}).items()},
         'watch_global_ok': st.get('watch_global_ok', 0),
@@ -3365,7 +3394,7 @@ def cmd_pack():
     info = {
         'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'notes': '双组分流（AI 组 / 外网组）、内置外网域名表、规则开关、程序自更新、窗口尺寸可调；系统代理排除列表补国内模型平台直连；订阅更新直连优先避免 CDN 缓存旧版，默认源按 URL 去重；修 Claude Cloudflare 403 挑战被误判为节点不可用；修命令行优选与 GUI 并存时旧内存状态覆盖磁盘新状态、控制台节点/验证结果显示陈旧；关闭不必要的 geo 库自动更新以消除启动噪音；新增 Simular/box（simular.ai）与 Sai API（sai.work）走 AI 组；国内模型直连清单扩充至通义千问/混元/元宝/文心/可灵/Kimi；补齐 geosite 数据消除内核启动 GEO 报错噪音；更新清单优先经代理取最新 raw，避免 CDN 缓存旧版误报降级；首启自动补齐 geosite 数据（失败忽略，不阻塞启动）；修内核自愈守护连败计数失效（改为同步直调启动、按真实结果累计连败，5 连败退避 5 分钟，避让进行中的长操作，空固定节点不再写坏 bad 表）；国内直连补文心 wenxin.baidu.com、百炼 bailian.aliyun.com、即梦/剪映 jianying.com；海外补 Agents Anywhere（agents-anywhere.com）与 Magpie 官网 usemagpie.ai 走 AI 组；系统代理排除列表补 baidu.com、jianying.com；坏节点黑名单加 30 分钟 TTL 自动释放，临时失败不再被永久拉黑；清理内置通用表重复的 spotify/pixiv 规则条目',
+        'notes': '双组分流（AI 组 / 外网组）、内置外网域名表、规则开关、程序自更新、窗口尺寸可调；系统代理排除列表补国内模型平台直连；订阅更新直连优先避免 CDN 缓存旧版，默认源按 URL 去重；修 Claude Cloudflare 403 挑战被误判为节点不可用；修命令行优选与 GUI 并存时旧内存状态覆盖磁盘新状态、控制台节点/验证结果显示陈旧；关闭不必要的 geo 库自动更新以消除启动噪音；新增 Simular/box（simular.ai）与 Sai API（sai.work）走 AI 组；国内模型直连清单扩充至通义千问/混元/元宝/文心/可灵/Kimi；补齐 geosite 数据消除内核启动 GEO 报错噪音；更新清单优先经代理取最新 raw，避免 CDN 缓存旧版误报降级；首启自动补齐 geosite 数据（失败忽略，不阻塞启动）；修内核自愈守护连败计数失效（改为同步直调启动、按真实结果累计连败，5 连败退避 5 分钟，避让进行中的长操作，空固定节点不再写坏 bad 表）；国内直连补文心 wenxin.baidu.com、百炼 bailian.aliyun.com、即梦/剪映 jianying.com；海外补 Agents Anywhere（agents-anywhere.com）与 Magpie 官网 usemagpie.ai 走 AI 组；系统代理排除列表补 baidu.com、jianying.com；坏节点黑名单加 30 分钟 TTL 自动释放，临时失败不再被永久拉黑；清理内置通用表重复的 spotify/pixiv 规则条目；新增 Gemini 专用测速组 AI-Google-AUTO（按 gemini.google.com 实测延迟选节点，修复 Gemini 偶发连不上），看门狗轻探测补测 Gemini，智能优选同步锁定 AI-Google 组；默认订阅名改为 GitHub精选 / 本地台湾节点；默认验证目标按常用顺序 Muse → Google → GitHub 排列',
     }
     lj = os.path.join(dist, 'latest.json')
     with open(lj, 'w', encoding='utf-8') as f:
@@ -3657,8 +3686,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 jid = run_job('reload', cmd_reload)
                 self._json({'started': bool(jid), 'job': jid, 'busy': BUSY['op']})
             elif p == '/api/subupdate':
+                only_nm = str(b.get('name') or '').strip()
                 def _su():
-                    ok = cmd_sub_update()
+                    ok = cmd_sub_update([only_nm] if only_nm else None)
                     if ok and is_running():
                         cmd_reload()
                     return ok
@@ -3666,7 +3696,15 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 self._json({'started': bool(jid), 'job': jid, 'busy': BUSY['op']})
             elif p == '/api/subadd':
                 def _sa():
-                    ok = cmd_sub_add(b.get('url', ''), b.get('name') or None)
+                    nm = str(b.get('name') or '').strip() or None
+                    orig = str(b.get('orig') or '').strip()
+                    if orig and not nm:
+                        nm = orig
+                    if orig and nm and orig != nm:
+                        names = [s['name'] for s in cfg()['subs']]
+                        if orig in names and nm not in names:
+                            cmd_sub_rm(orig)          # 编辑时改名：移除旧名条目，避免留下重复订阅
+                    ok = cmd_sub_add(b.get('url', ''), nm)
                     if ok and is_running():
                         cmd_reload()
                     return ok
@@ -3735,6 +3773,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if group == GROUP_G:
                         st['global_pinned'] = '' if name == GROUP_G_AUTO else name
                         st.setdefault('bad_global', {}).pop(name, None)
+                    elif group == GROUP_AI_GOOGLE:
+                        # Google / Gemini 专组是独立选择：不能写进 st['pinned']（那是 AI 主组的锁）
+                        st['google_pinned'] = '' if name in (GROUP_AI_GOOGLE_AUTO, GROUP_AUTO, GROUP_FB, GROUP_G_AUTO) else name
+                        st['bad'].pop(name, None)
                     else:
                         if name in (GROUP_AUTO, GROUP_FB, 'DIRECT'):
                             st['pinned'] = '' if name == GROUP_AUTO else name
@@ -3742,7 +3784,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                             st['pinned'] = name
                         st['bad'].pop(name, None)
                     save_state()
-                    self._json({'ok': True, 'pinned': st.get('pinned', ''), 'global_pinned': st.get('global_pinned', '')})
+                    self._json({'ok': True, 'pinned': st.get('pinned', ''), 'global_pinned': st.get('global_pinned', ''),
+                                'google_pinned': st.get('google_pinned', '')})
             elif p == '/api/pin':
                 # 手动固定：选用并立即验证
                 if not _busy('pin'):
@@ -4567,16 +4610,31 @@ def watchdog(interval=None, verbose=True):
             cnote = ''
             if quick.get(checks_ai[qi][0], (0, 0))[0]:
                 # 轻探测只证明「通网」；地区被拒 / 被 Cloudflare 拦的节点 204 也照样过，所以每轮再补一次 claude.ai 探测
-                cr = ''
-                if any('claude.ai' in t[1] for t in checks_ai):
-                    cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
-                if cr not in ('region', 'challenge'):
-                    fails = 0
-                    st = state()
-                    st['claude_region'] = cr
-                    st['watch_last_ok'] = int(time.time())
-                    save_state()
-                    continue
+                # 2026-12-18 修：gstatic 204 通不代表 Gemini 通（AI-Google 里的 AUTO 组就是按 gstatic 选出连 Gemini 超时的节点），
+                # 这里顺手用同一个轻量 http_code 再敲一次 Gemini 端点（失败重试一次，避免偶发抖动），不通就走下面的全套复核
+                gi = gemini_index(checks_ai)
+                gquick_ok = True
+                if gi >= 0:
+                    op_g = opener_proxy()
+                    gcode = http_code(op_g, checks_ai[gi][1], 8)[0]
+                    if not gcode:
+                        gcode = http_code(op_g, checks_ai[gi][1], 15)[0]
+                    gquick_ok = bool(gcode)
+                    if not gquick_ok and verbose:
+                        print('[看门狗] 轻探测通过但 Gemini 无回包，进入全套复核…')
+                if not gquick_ok:
+                    pass   # 不复位 fails、不 continue，交给下面全套 verify 判定
+                else:
+                    cr = ''
+                    if any('claude.ai' in t[1] for t in checks_ai):
+                        cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
+                    if cr not in ('region', 'challenge'):
+                        fails = 0
+                        st = state()
+                        st['claude_region'] = cr
+                        st['watch_last_ok'] = int(time.time())
+                        save_state()
+                        continue
             res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
             if node_ok_for_ai(res, checks_ai):
                 fails = 0
