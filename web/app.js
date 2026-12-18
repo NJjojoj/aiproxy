@@ -663,7 +663,8 @@ async function renderSettings(light) {
   const st0 = s.settings || {}, tn = s.tun || {}, dn = s.dns || {};
   const sig = [s.autostart, s.sysproxy.enabled, s.busy, tn.enabled, tn.active, tn.stack, dn.fake_ip, (dn.nameserver || []).join(','),
     JSON.stringify(st0.rule_sets || {}), st0.final, (st0.exclude_types || []).join(','), (st0.exclude_regions || []).join(','),
-    st0.theme, st0.log_level, st0.port, st0.api_port, st0.web_port, st0.test_url, st0.watch_interval].join('|');
+    st0.theme, st0.log_level, st0.port, st0.api_port, st0.web_port, st0.test_url, st0.watch_interval,
+    st0.close_action, st0.cache_auto_clean].join('|');
   if (light && el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   const st = s.settings || {}, sp = s.sysproxy || {}, uu = updateInfo(s.update);
@@ -707,6 +708,12 @@ async function renderSettings(light) {
         <div class="set-row"><div class="t"><b>拦截规则</b><span>广告 / 跟踪 / 恶意域名强制直连掉</span></div><button class="switch ${(st.rule_sets || {}).reject ? 'on' : ''}" data-act="rule-toggle" data-key="reject" data-on="${(st.rule_sets || {}).reject ? '0' : '1'}"></button></div>
         <div class="set-row"><div class="t"><b>最终默认</b><span>都不匹配时：DIRECT 国内直连 / PROXY 全部走代理</span></div><div class="seg" id="set-final">${[['DIRECT', 'DIRECT'], ['PROXY', 'PROXY']].map(([v, n]) => `<button data-act="set-seg" data-key="final" data-val="${v}" class="${(st.final || 'DIRECT') === v ? 'active' : ''}">${n}</button>`).join('')}</div></div>
         <div class="set-row"><div class="t"><b>控制台窗口</b><span>宽×高（像素），控制台窗口尺寸</span></div><input class="input" id="set-window" style="width:130px" value="${esc(st.window_size || '960,640')}"></div>
+      </div>
+      <div class="card"><h2>窗口与缓存</h2>
+        <div class="set-row"><div class="t"><b>关闭按钮行为</b><span>点界面右上角 ✕ 时：每次询问 / 直接最小化到托盘 / 退出控制台（代理继续）/ 退出并停止代理</span></div>
+          <select class="input" id="set-closeact">${[['ask', '每次询问'], ['tray', '最小化到托盘'], ['quit_console', '退出控制台（代理继续）'], ['quit_all', '退出并停止代理']].map(([v, n]) => `<option value="${v}" ${(st.close_action || 'ask') === v ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        <div class="set-row"><div class="t"><b>启动时自动清理浏览器缓存</b><span>控制台窗口用 Edge 内核（run\\edge-profile），会囤组件缓存；每次启动前自动清缓存，保留界面偏好</span></div><button class="switch ${st.cache_auto_clean !== false ? 'on' : ''}" data-act="cache-auto" data-on="${st.cache_auto_clean !== false ? '0' : '1'}"></button></div>
+        <div class="set-row"><div class="t"><b>立即清理缓存</b><span>不用等下次启动，马上清一次（窗口开着时被占用的文件会跳过）</span></div><button class="btn sm" data-act="cache-clean">立即清理</button></div>
       </div>
     </div>
   </div>
@@ -760,6 +767,28 @@ async function tunElevateFlow() {
   toast('等待管理员实例接管超时，请手动重新打开程序', 'bad');
 }
 
+/* ---------------------------------------------------------------- 窗口控制（最小化到托盘 / 关闭选择） */
+async function winAct(action) {
+  const r = await api('/api/window', { action });
+  if (action === 'minimize') {
+    if (r && r.ok) toast('已最小化到托盘 · 代理继续运行，点托盘图标恢复窗口', 'ok');
+    else toast('最小化失败：' + ((r && r.error) || '未找到控制台窗口'), 'bad');
+  }
+  // close_console / quit_all：后端先回包再退出，窗口随之关闭，这里无需后续动作
+}
+function closeWindowFlow() {
+  const mode = ((UI.status || {}).settings || {}).close_action || 'ask';
+  if (mode === 'tray') return winAct('minimize');
+  if (mode === 'quit_console' || mode === 'quit_all') return winAct(mode);
+  const body = `<div class="mut" style="font-size:12.5px;margin-bottom:10px">请选择关闭 aiproxy 控制台窗口的方式（可在「设置 → 窗口与缓存 → 关闭按钮行为」里固定为某一项，不再询问）：</div>
+    <div class="close-opts">
+      <button class="close-opt" data-act="win-do" data-do="minimize"><b>— 最小化到托盘</b><span>窗口收起，控制台与代理继续运行；点托盘图标或再双击启动器恢复窗口</span></button>
+      <button class="close-opt" data-act="win-do" data-do="close_console"><b>✕ 退出控制台（代理继续运行）</b><span>关闭界面与后台控制进程，内核照常跑，已开启的系统代理不断流</span></button>
+      <button class="close-opt danger" data-act="win-do" data-do="quit_all"><b>⏻ 退出并停止代理</b><span>关闭系统代理、停止内核并退出托盘图标，电脑恢复到无代理状态</span></button>
+    </div>`;
+  modal('关闭 aiproxy 控制台', body, '<button class="btn" data-act="modal-close">取消</button>', true);
+}
+
 /* ---------------------------------------------------------------- 事件 */
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
@@ -771,6 +800,23 @@ document.addEventListener('click', async e => {
   const act = el.dataset.act, d = el.dataset; const s = UI.status || {};
   if (act === 'nav') { e.preventDefault(); nav(d.page); return; }
   if (act === 'modal-close') { UI.closeModal(); return; }
+  if (act === 'win-min') { await winAct('minimize'); return; }
+  if (act === 'win-close') { closeWindowFlow(); return; }
+  if (act === 'win-do') { UI.closeModal(); await winAct(d.do); return; }
+  if (act === 'cache-auto') {
+    const r = await api('/api/settings', { cache_auto_clean: d.on === '1' });
+    if (r.error) { toast('保存失败：' + r.error, 'bad'); return; }
+    toast(d.on === '1' ? '已开启：每次启动控制台自动清理浏览器缓存' : '已关闭启动自动清理', 'ok');
+    await tick(); renderSettings(true); return;
+  }
+  if (act === 'cache-clean') {
+    el.disabled = true; el.textContent = '清理中…';
+    const r = await api('/api/cache-clean', {});
+    el.disabled = false; el.textContent = '立即清理';
+    if (r.error) toast('清理失败：' + r.error, 'bad');
+    else toast(r.freed > 0 ? ('已清理缓存，释放 ' + fmtB(r.freed) + '（清理前 ' + fmtB(r.before) + '）') : '没有可释放的缓存（可能窗口正在运行占用文件，退出窗口后再清）', r.freed > 0 ? 'ok' : 'warn');
+    return;
+  }
   if (act === 'group-toggle') { UI.closed[d.name] = !UI.closed[d.name]; const g = el.closest('.group'); if (g) g.classList.toggle('closed', !!UI.closed[d.name]); return; }
   if (act === 'tg-add') { openTargetDialog(d.group); return; }
   if (act === 'tg-save') {
@@ -878,7 +924,7 @@ document.addEventListener('click', async e => {
     const tunStack = (($('#set-tunstack .active') || {}).dataset || {}).val || 'system';
     const winRaw = ($('#set-window') || {}).value || '';
     const winOk = /^\d{3,4}\s*[,，]\s*\d{3,4}$/.test(winRaw.trim());
-    const body = { port: +$('#set-port').value, api_port: +$('#set-api').value, web_port: +$('#set-web').value, test_url: $('#set-testurl').value.trim(), watch_interval: Math.max(60, +$('#set-watch').value || 300), log_level: logLevel, theme, exclude_types: ex, exclude_regions: rg, final: finalVal, tun_stack: tunStack };
+    const body = { port: +$('#set-port').value, api_port: +$('#set-api').value, web_port: +$('#set-web').value, test_url: $('#set-testurl').value.trim(), watch_interval: Math.max(60, +$('#set-watch').value || 300), log_level: logLevel, theme, exclude_types: ex, exclude_regions: rg, final: finalVal, tun_stack: tunStack, close_action: ($('#set-closeact') || {}).value || 'ask' };
     if (winOk) body.window_size = winRaw.trim().replace('，', ',');
     else if (winRaw.trim()) toast('窗口尺寸格式应为 宽,高（如 960,640）', 'warn');
     // TUN：只传显式切换的开关（tun-toggle 动作单独处理，此处不重复传 tun_enabled，避免误关）

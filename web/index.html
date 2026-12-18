@@ -6,7 +6,7 @@
 <title>aiproxy — 私人专用 AI 代理控制台</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="favicon.ico">
-<link rel="stylesheet" href="app.css?v=20261218080000">
+<link rel="stylesheet" href="app.css?v=20261218120000">
 </head>
 <body>
 <div class="app">
@@ -68,7 +68,17 @@
   <main class="main">
     <header class="topbar">
       <div class="topbar-title"><h1 id="page-title">首页</h1><span class="sub" id="page-sub">状态总览</span></div>
-      <div class="topbar-actions" id="topbar-actions"></div>
+      <div class="tb-right">
+        <div class="topbar-actions" id="topbar-actions"></div>
+        <div class="win-ctl" id="win-ctl" role="group" aria-label="窗口控制">
+          <button class="win-btn" data-act="win-min" title="最小化到托盘（代理继续运行，点托盘图标恢复）" aria-label="最小化到托盘">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.2h8"/></svg>
+          </button>
+          <button class="win-btn close" data-act="win-close" title="关闭（可选：最小化到托盘 / 退出控制台 / 退出并停止代理）" aria-label="关闭">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"/></svg>
+          </button>
+        </div>
+      </div>
     </header>
 
     <div class="banner" id="banner" style="display:none">
@@ -102,6 +112,6 @@
 
 <div class="toasts" id="toasts"></div>
 
-<script src="app.js?v=20261218080000"></script>
+<script src="app.js?v=20261218120000"></script>
 </body>
 </html>

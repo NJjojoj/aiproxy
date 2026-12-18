@@ -154,6 +154,11 @@ DEFAULTS = {
     'rule_sets': {'ai': True, 'global': True, 'reject': False},   # 规则开关：AI 域名 / 外网通用域名 / 广告拦截
     'final': 'DIRECT',     # 都不命中时：DIRECT（国内直连，默认）或 PROXY（全局）
     'window_size': '1291,747',   # 控制台窗口尺寸（对齐 Clash Verge 实测 1291x747）
+    # 界面右上角 ✕ 关闭按钮行为（同 Clash Verge 的「关闭时」选项）：
+    # ask 每次询问 / tray 最小化到托盘 / quit_console 退出控制台（内核与代理继续）/ quit_all 退出并停止代理
+    'close_action': 'ask',
+    # 启动控制台时自动清理内嵌 Edge 窗口的缓存（run/edge-profile；保留 Default 里的界面偏好），防目录无限膨胀
+    'cache_auto_clean': True,
     'tun_enabled': False,      # TUN 模式：网络层虚拟网卡接管，所有应用免配置走代理（需管理员权限）
     'tun_stack': 'system',     # TUN 协议栈：system / gvisor / mixed
     'dns_nameserver': [],      # 自定义 DNS（留空用默认）
@@ -836,12 +841,13 @@ def proc_cmdline(pid):
         k32.CloseHandle(h)
 
 
-def find_console_window(title_hint='aiproxy'):
-    """按窗口标题找控制台窗口，返回 (hwnd, pid)；找不到返回 (0, 0)。
-    Edge 的 --app 启动器转发后会立即退出，Popen 的 pid 不可信，只有窗口所属 PID 可信。
-    2026-12-15 加固：窗口所属进程 cmdline 必须带 --app=（Edge --app 应用窗口特征），
+def console_windows(title_hint='aiproxy', include_hidden=False):
+    """枚举所有控制台窗口，返回 [(hwnd, pid), ...]（按 EnumWindows 的 z 序，最上层在前）。
+    Edge --app 启动器转发后自身立即退出，Popen 的 pid 不可信，只有窗口所属 PID 可信。
+    2026-12-15 加固：窗口所属进程 cmdline 带 --app=（Edge --app 应用窗口特征）才算，
     排除标题撞车的普通 Edge 标签页（2026-12-15 实踩：旧标签页冒充控制台，页面假旧）；
-    cmdline 读不出来时退回旧行为（标题命中即算）。"""
+    msedge 进程读不到 cmdline 时（拒绝 PROCESS_VM_READ）退回标题 + 进程名判定。
+    include_hidden=True：把被「最小化到托盘」隐藏的窗口也算上（窗口守护 / 托盘恢复用）。"""
     from ctypes import wintypes
     hits = []
     try:
@@ -849,7 +855,7 @@ def find_console_window(title_hint='aiproxy'):
         EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
         def cb(hwnd, lparam):
-            if not u.IsWindowVisible(hwnd):
+            if not include_hidden and not u.IsWindowVisible(hwnd):
                 return True
             n = u.GetWindowTextLengthW(hwnd)
             if n <= 0:
@@ -863,12 +869,20 @@ def find_console_window(title_hint='aiproxy'):
                 cl = proc_cmdline(pid.value)
                 if cl and '--app=' not in cl.lower():
                     return True  # 标题撞车的普通浏览器标签页，跳过
+                if not cl and not _exe_name(pid.value).startswith('msedge'):
+                    return True  # cmdline 读不到又不是 msedge（如本程序托盘的隐藏消息窗）
                 hits.append((int(hwnd), int(pid.value)))
             return True
         cb_ref = EnumProc(cb)
         u.EnumWindows(cb_ref, 0)
     except Exception:
-        return 0, 0
+        return []
+    return hits
+
+
+def find_console_window(title_hint='aiproxy', include_hidden=False):
+    """按窗口标题找控制台窗口，返回 (hwnd, pid)；找不到返回 (0, 0)。"""
+    hits = console_windows(title_hint, include_hidden)
     return hits[0] if hits else (0, 0)
 
 
@@ -882,7 +896,7 @@ def edge_alive():
     nm = _exe_name(pid)
     if nm and not nm.startswith('msedge'):
         return False, 0
-    _hwnd, wpid = find_console_window()
+    _hwnd, wpid = find_console_window(include_hidden=True)
     if wpid != pid:
         return False, 0
     return True, pid
@@ -3185,7 +3199,8 @@ def status_payload():
         'repo': REPO, 'repo_raw': REPO_RAW, 'repo_prog': REPO_PROG, 'sub_repo': SUB_REPO_RAW,
         'update': latest_release(),
         'settings': {k: c.get(k) for k in ('test_url', 'log_level', 'exclude_types', 'exclude_regions', 'watch_interval',
-                                            'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size')},
+                                            'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size',
+                                            'close_action', 'cache_auto_clean')},
     }
 
 
@@ -3783,6 +3798,16 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 if 'window_size' in b and re.match(r'^\d{3,4},\d{3,4}$', str(b['window_size'])):
                     c['window_size'] = str(b['window_size'])
                     changed.append('window_size')
+                # 界面关闭按钮行为（即时生效，不需重启）：ask / tray / quit_console / quit_all
+                if 'close_action' in b and b['close_action'] in ('ask', 'tray', 'quit_console', 'quit_all'):
+                    if c.get('close_action') != b['close_action']:
+                        c['close_action'] = b['close_action']
+                        changed.append('close_action')
+                # 启动时自动清理内嵌浏览器缓存（即时生效，下次启动控制台时执行）
+                if 'cache_auto_clean' in b and isinstance(b['cache_auto_clean'], bool):
+                    if c.get('cache_auto_clean') != b['cache_auto_clean']:
+                        c['cache_auto_clean'] = b['cache_auto_clean']
+                        changed.append('cache_auto_clean')
                 # TUN 模式开关：需管理员权限；运行中的内核直接热切换（PATCH /configs），不重启
                 tun_live = None
                 if 'tun_enabled' in b and isinstance(b['tun_enabled'], bool):
@@ -3919,6 +3944,31 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     self._json({'ok': True, 'results': st.get('last_verify' if grp == 'ai' else 'global_verify'),
                                 'region': st.get('gemini_region', ''), 'geo': st.get('exit_geo', ''),
                                 'claude': st.get('claude_region', ''), 'claude_note': res.get('_claude_note', '')})
+            elif p == '/api/window':
+                # 界面窗口控制：minimize 最小化到托盘（隐藏窗口，进程/内核继续）；
+                # close_console 退出控制台（内核/代理继续）；quit_all 退出并停止代理；show 恢复显示窗口
+                act = str(b.get('action') or '')
+                if act == 'minimize':
+                    ok = minimize_console_window()
+                    self._json({'ok': ok, 'error': None if ok else '未找到控制台窗口'})
+                elif act in ('close_console', 'quit_all'):
+                    self._json({'ok': True})
+                    # 先让响应发出去，再退出进程（quit_all 会关系统代理/停内核/收托盘）
+                    def _bye(quit_all=(act == 'quit_all')):
+                        time.sleep(0.35)
+                        try:
+                            _console_exit(quit_all)
+                        except Exception:
+                            os._exit(0)
+                    threading.Thread(target=_bye, daemon=True).start()
+                elif act == 'show':
+                    self._json({'ok': bool(activate_edge_window())})
+                else:
+                    self._json({'ok': False, 'error': '未知 action'})
+            elif p == '/api/cache-clean':
+                # 手动清理内嵌 Edge 窗口缓存（设置页按钮）：返回释放字节与清理前后大小
+                freed, before = clean_edge_cache()
+                self._json({'ok': True, 'freed': freed, 'before': before, 'after': max(0, before - freed)})
             elif p == '/api/speed':
                 n, kbps, ms = speed_via_proxy(SPEED_URL, max_bytes=2_000_000, timeout=15)
                 self._json({'ok': n > 0, 'bytes': n, 'kbps': kbps, 'ms': ms})
@@ -3931,6 +3981,57 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 self._json({'error': 'not found'}, 404)
         except Exception as e:
             self._json({'ok': False, 'error': str(e)})
+
+
+# ---------------------------------------------------------------- 内嵌窗口缓存清理
+# 控制台窗口是 Edge --app + 独立 profile（run/edge-profile）。Edge 会在这里囤组件缓存
+# （component_crx_cache / ProvenanceData 等，实测 439MB 且只增不减）。这里只清缓存类目录，
+# 保留 Default 与 Local State（localStorage 里的界面偏好、窗口设置）。
+EDGE_PROFILE = os.path.join(RUN, 'edge-profile')
+_EDGE_ROOT_KEEP = {'Default', 'Local State'}          # profile 根目录下要保留的项
+_EDGE_DEFAULT_KEEP = ('Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
+                      'GraphiteDawnCache', 'GrShaderCache', 'ShaderCache', 'Service Worker',
+                      'Shared Dictionary', 'optimization_guide_model_store', 'component_crx_cache')
+
+
+def _dir_size(path):
+    total = 0
+    for dp, _dn, fn in os.walk(path):
+        for f in fn:
+            try:
+                total += os.path.getsize(os.path.join(dp, f))
+            except OSError:
+                pass
+    return total
+
+
+def clean_edge_cache():
+    """清理内嵌 Edge 窗口的缓存（只删缓存类目录，不碰 Default 的偏好/本地存储）。
+    返回 (释放字节, 清理前大小)。Edge 正在运行时会锁住部分文件，删不掉的自动跳过，下次再清。"""
+    if not os.path.isdir(EDGE_PROFILE):
+        return 0, 0
+    before = _dir_size(EDGE_PROFILE)
+
+    def _rm(p):
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            elif os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+
+    try:
+        for name in os.listdir(EDGE_PROFILE):
+            if name not in _EDGE_ROOT_KEEP:
+                _rm(os.path.join(EDGE_PROFILE, name))
+    except Exception:
+        pass
+    dflt = os.path.join(EDGE_PROFILE, 'Default')
+    for name in _EDGE_DEFAULT_KEEP:
+        _rm(os.path.join(dflt, name))
+    after = _dir_size(EDGE_PROFILE)
+    return max(0, before - after), before
 
 
 def _quiet_edge_profile(user_data):
@@ -4002,16 +4103,22 @@ def open_app_window(url):
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                      creationflags=0x00000008 | 0x00000200)  # DETACHED | CREATE_NEW_PROCESS_GROUP
                 # Edge 的 --app 启动器转发后自身立即退出，Popen 的 pid 不可信；
-                # 轮询窗口，记录真正持有控制台窗口的 msedge 进程 pid
+                # 轮询窗口，记录真正持有控制台窗口的 msedge 进程 pid。
                 def _grab(launcher_pid=p.pid, wport=cfg().get('web_port') or 0):
-                    # 独立实例：Popen 的 msedge 主进程不转发、自己持有窗口；
-                    # 撞车窗口（主人日常 Edge 标签页等）pid 不会等于 launcher_pid，跳过
+                    # 独立实例通常由 launcher_pid 持有窗口；但同 profile 已有一个 Edge 进程时，
+                    # --app 会被转发给旧进程开新窗口（新窗口 pid 是旧进程），msedge 又读不到 cmdline，
+                    # 所以只要窗口属于 msedge（find/console_windows 已按标题+进程名过滤）就认。
+                    # 多窗口时只留一个：其余用 WM_CLOSE 关掉（系统菜单的 SC_CLOSE 已删，WM_CLOSE 仍可关）。
                     for _ in range(40):
                         time.sleep(0.25)
-                        hwnd, wpid = find_console_window()
-                        if wpid and hwnd:
-                            if wpid != launcher_pid:
-                                continue
+                        wins = console_windows()
+                        if wins:
+                            hwnd, wpid = wins[0]
+                            for h2, _p2 in wins[1:]:
+                                try:
+                                    ctypes.windll.user32.PostMessageW(h2, 0x0010, 0, 0)
+                                except Exception:
+                                    pass
                             _apply_window_geometry(hwnd)
                             pidfile_write(EDGE_PID_PATH, wpid, kind='edge', port=wport)
                             return
@@ -4059,14 +4166,16 @@ class _WNDCLASSW(ctypes.Structure):
 class _TrayIcon:
     """Win32 系统托盘图标（纯 ctypes，无第三方依赖）。左键打开窗口，右键菜单。"""
 
-    def __init__(self, icon_path, tooltip, menu_items):
+    def __init__(self, icon_path, tooltip, menu_items=None, dynamic=None):
         from ctypes import wintypes, WINFUNCTYPE
         self.c = ctypes
         self.u = ctypes.windll.user32
         self.s = ctypes.windll.shell32
         self.icon_path = icon_path
         self.tooltip = tooltip
-        self.menu_items = menu_items  # [(label, key), ...]
+        self.menu_items = menu_items or []  # [(label, key), ...]；dynamic 为空时的静态菜单
+        self.dynamic = dynamic              # 可选：每次右键/悬停刷新时现取 (tooltip, [(label, key, enabled), ...])
+        self._tip = tooltip
         self.actions = {}
         self.hwnd = None
         self.hicon = None
@@ -4122,18 +4231,73 @@ class _TrayIcon:
             raise OSError('RegisterClass 失败: %d' % ctypes.GetLastError())
         self._wc = wc
 
+    def _refresh_tip(self):
+        """刷新悬停提示：dynamic 提供者返回 (tooltip, items)，取 tooltip 写进托盘图标。"""
+        if not self.dynamic or not self.hwnd:
+            return
+        try:
+            tip, _items = self.dynamic()
+        except Exception:
+            return
+        if not tip or tip == self._tip:
+            return
+        self._tip = tip
+        try:
+            nid = _NOTIFYICONDATAW()
+            nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+            nid.hWnd = self.hwnd
+            nid.uID = 1
+            nid.uFlags = 0x4  # NIF_TIP
+            nid.szTip = str(tip)[:120]
+            self.s.Shell_NotifyIconW(1, ctypes.cast(ctypes.byref(nid), ctypes.c_void_p))  # NIM_MODIFY=1
+        except Exception:
+            pass
+
+    def balloon(self, title, text):
+        """气泡通知（最小化到托盘时提示）。Windows 专注助手 / 通知关闭时可能不显示，不影响功能。"""
+        try:
+            if not self.hwnd:
+                return
+            nid = _NOTIFYICONDATAW()
+            nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+            nid.hWnd = self.hwnd
+            nid.uID = 1
+            nid.uFlags = 0x10  # NIF_INFO
+            nid.szInfoTitle = str(title)[:60]
+            nid.szInfo = str(text)[:240]
+            nid.dwInfoFlags = 0x1  # NIIF_INFO
+            self.s.Shell_NotifyIconW(1, ctypes.cast(ctypes.byref(nid), ctypes.c_void_p))
+        except Exception:
+            pass
+
+    def _items(self):
+        """当前菜单项：dynamic 现取（含状态/可用性），否则用静态列表。"""
+        if self.dynamic:
+            try:
+                _tip, items = self.dynamic()
+                if items:
+                    return items
+            except Exception:
+                pass
+        return self.menu_items or []
+
     def _wndproc_impl(self, hwnd, msg, wparam, lparam):
         if msg == _TRAY_CALLBACK_MSG:
             ev = lparam & 0xFFFF
-            if ev in (_WM_RBUTTONUP, 0x0204):  # 右键抬起/按下 → 菜单
+            # 只认「抬起」事件：按下+抬起都监测会在右键菜单关闭后立刻又弹一次（双击左键同理重复触发）
+            if ev == _WM_RBUTTONUP:            # 右键抬起 → 菜单
                 self._show_menu(hwnd)
-            elif ev in (_WM_LBUTTONUP, 0x0203):  # 左键抬起/双击 → 打开界面
+            elif ev == _WM_LBUTTONUP:          # 左键抬起 → 打开/恢复界面
                 self._do_action('open')
+            return 0
+        if msg == 0x0113:                      # WM_TIMER：定时刷新悬停提示（内核状态）
+            self._refresh_tip()
             return 0
         if msg == _WM_COMMAND:
             idx = int(wparam) - 1
-            if 0 <= idx < len(self.menu_items):
-                self._do_action(self.menu_items[idx][1])
+            items = self._items()
+            if 0 <= idx < len(items):
+                self._do_action(items[idx][1])
             return 0
         if msg == _WM_DESTROY:
             self._running = False
@@ -4142,19 +4306,30 @@ class _TrayIcon:
 
     def _show_menu(self, hwnd):
         from ctypes import wintypes
+        items = self._items()
+        if self.dynamic:
+            self._refresh_tip()
         hmenu = self.u.CreatePopupMenu()
-        for i, (label, key) in enumerate(self.menu_items, 1):
-            self.u.AppendMenuW(hmenu, 0x0000, i, label)  # MF_STRING=0（0x100 是 MF_OWNERDRAW，会画出空白项）
+        idmap = {}
+        mid = 0
+        for it in items:
+            label, key = it[0], it[1]
+            enabled = bool(it[2]) if len(it) > 2 else True
+            mid += 1
+            if key == '---':                   # 分隔线（MF_SEPARATOR=0x800）
+                self.u.AppendMenuW(hmenu, 0x800, mid, None)
+                continue
+            flags = 0x0 if enabled else 0x3    # MF_STRING | (MF_GRAYED|MF_DISABLED)
+            self.u.AppendMenuW(hmenu, flags, mid, label)
+            idmap[mid] = key
         pt = wintypes.POINT()
         self.u.GetCursorPos(ctypes.byref(pt))
         # 经典三件套：SetForeground → Track → PostMessageWM_NULL，否则点别处菜单不消失
         self.u.SetForegroundWindow(hwnd)
         chosen = self.u.TrackPopupMenu(hmenu, 0x102, pt.x, pt.y, 0, hwnd, None)
         self.u.PostMessageW(hwnd, 0x0000, 0, 0)  # WM_NULL
-        if chosen and chosen != -1:
-            idx = int(chosen) - 1
-            if 0 <= idx < len(self.menu_items):
-                self._do_action(self.menu_items[idx][1])
+        if chosen and chosen != -1 and int(chosen) in idmap:
+            self._do_action(idmap[int(chosen)])
         self.u.DestroyMenu(hmenu)
 
     def _do_action(self, key):
@@ -4194,6 +4369,13 @@ class _TrayIcon:
             self._err = 'Shell_NotifyIcon 添加失败: %d' % ctypes.GetLastError()
             return
         self._ready.set()
+        # 每 5s 刷一次悬停提示（内核运行/未运行），消息进本线程消息泵
+        try:
+            self.u.SetTimer.restype = ctypes.c_void_p
+            self.u.SetTimer.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+            self.u.SetTimer(self.hwnd, ctypes.c_void_p(1), 5000, None)
+        except Exception:
+            pass
         msg = wintypes.MSG()
         while self._running and not self._quit:
             r = self.u.GetMessageW(ctypes.byref(msg), None, 0, 0)
@@ -4266,17 +4448,21 @@ def _apply_window_geometry(hwnd):
 
 def activate_edge_window():
     """打开或复用控制台窗口：已有控制台窗口就先激活并补写 edge.pid，找不到才新开一个。
-    edge.pid 缺失/过期但窗口还在时（旧版二次启动丢记录的场景）按 msedge --app 特征认领，不再重复开窗。"""
-    hwnd, _wpid = find_console_window()
-    if hwnd:
-        old = pidfile_read(EDGE_PID_PATH) or {}
-        recorded = int(old.get('pid') or 0)
-        cl = (proc_cmdline(_wpid) or '').lower() if _wpid else ''
-        if _wpid and (recorded == _wpid or '--app=' in cl):
+    include_hidden 语义：被「最小化到托盘」隐藏的窗口同样复用并恢复显示（不重设几何，尊重用户挪过的位置）。
+    多个控制台窗口（Edge 同 profile 转发 / 历史残留）只留一个，其余用 WM_CLOSE 关掉。"""
+    wins = console_windows(include_hidden=True)
+    if wins:
+        hwnd, _wpid = wins[0]
+        if _wpid and _exe_name(_wpid).startswith('msedge'):
+            for h2, _p2 in wins[1:]:
+                try:
+                    ctypes.windll.user32.PostMessageW(h2, 0x0010, 0, 0)   # WM_CLOSE：关掉多余窗口
+                except Exception:
+                    pass
             try:
                 u = ctypes.windll.user32
-                u.ShowWindow(hwnd, 9)
-                _apply_window_geometry(hwnd)
+                hidden = not u.IsWindowVisible(hwnd)
+                u.ShowWindow(hwnd, 5 if hidden else 9)   # SW_SHOW 显示隐藏窗口 / SW_RESTORE 还原最小化窗口
                 u.SetForegroundWindow(hwnd)
                 pidfile_write(EDGE_PID_PATH, _wpid, kind='edge', port=cfg().get('web_port') or 0)
                 return True
@@ -4515,18 +4701,78 @@ def _tray_quit():
     os._exit(0)
 
 
+def _window_visible(hwnd=None):
+    """控制台窗口当前是否可见（True=在屏幕上；False=已隐藏到托盘或窗口不存在）。"""
+    try:
+        if hwnd:
+            return bool(ctypes.windll.user32.IsWindowVisible(hwnd))
+        return any(ctypes.windll.user32.IsWindowVisible(h) for h, _p in console_windows(include_hidden=True))
+    except Exception:
+        return False
+
+
+def minimize_console_window(notify=True):
+    """最小化到托盘：把控制台窗口藏起来（SW_HIDE）。控制台进程、内核、系统代理都不受影响。
+    恢复：左键托盘图标 / 托盘菜单「显示控制台窗口」/ 再双击启动器。"""
+    wins = console_windows(include_hidden=True)
+    ok = False
+    for hwnd, _wpid in wins:
+        try:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)   # SW_HIDE
+            ok = True
+        except Exception:
+            pass
+    if not ok:
+        return False
+    if notify:
+        t = _TRAY_SLOT[0]
+        if t:
+            try:
+                t.balloon('aiproxy 已最小化到托盘', '代理继续运行。点击托盘图标恢复窗口；右键托盘图标可退出程序。')
+            except Exception:
+                pass
+    return True
+
+
+def _console_exit(quit_all=False):
+    """退出控制台进程（给界面「关闭 / 退出」按钮用）。
+    quit_all=False：只退控制台（关掉控制台窗口、清 pid、收托盘图标），内核与系统代理继续工作；
+    quit_all=True ：同托盘「退出程序（停代理）」——关系统代理、停内核、清场后退出。"""
+    if quit_all:
+        _tray_quit()   # 内部 os._exit(0)
+        return
+    try:
+        rec_e = pidfile_read(EDGE_PID_PATH) or {}
+        wpid_e = int(rec_e.get('pid') or 0)
+        if wpid_e:
+            kill_proc(wpid_e)
+    except Exception:
+        pass
+    try:
+        if _TRAY_SLOT[0]:
+            _TRAY_SLOT[0].stop()
+    except Exception:
+        pass
+    rec = pidfile_read(GUI_PID_PATH)
+    if int(rec.get('pid') or 0) == os.getpid():
+        pidfile_clear(GUI_PID_PATH)
+    pidfile_clear(EDGE_PID_PATH)
+    os._exit(0)
+
+
 def _window_watchdog(grace=3, step=1):
     """窗口守护：控制台窗口曾经出现过、之后又消失（用户关掉窗口）就退出本进程。
     按界面提示，退出时不停内核，代理继续工作。grace 只在「窗口出现过」后才开始计数，
     所以 3s 足够区分「关窗后立刻再开」与「真关了」，不会误杀首次启动还没出窗的进程；
-    grace 之后仍双击启动器也能复用内核重新开窗（实测 ~1.9s 出窗）。"""
+    grace 之后仍双击启动器也能复用内核重新开窗（实测 ~1.9s 出窗）。
+    include_hidden=True：窗口被「最小化到托盘」隐藏时仍算存在，不会误判成关窗而退出控制台。"""
     seen = False
     gone = 0
     need = max(1, int(grace / step))
     while True:
         time.sleep(step)
         try:
-            hwnd, _wpid = find_console_window()
+            hwnd, _wpid = find_console_window(include_hidden=True)
         except Exception:
             continue
         if hwnd:
@@ -4735,12 +4981,22 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
         elevated_takeover(tun_on)      # UAC 提权后的管理员实例：接管旧实例，不走单实例退出
     elif activate_or_quit(open_browser=open_browser):
         return True
+    # 缓存自动清理：每次启动控制台前清掉内嵌 Edge profile 的缓存（保留 Default 里的界面偏好）。
+    # 控制台窗口已存在时（重启控制台等场景，Edge 进程还在跑）跳过，避免删正在使用的文件。
+    if c.get('cache_auto_clean', True):
+        try:
+            if not find_console_window(include_hidden=True)[0]:
+                freed, before = clean_edge_cache()
+                if freed > 0:
+                    print('已自动清理内嵌浏览器缓存：释放 %.1f MB（清理前 %.1f MB）' % (freed / 1048576.0, before / 1048576.0))
+        except Exception as e:
+            print('清理内嵌浏览器缓存失败（忽略）：%s' % e)
     # 记录当前控制台进程（pid+进程名+端口三重确认），供下次启动判断实例是否真在跑
     pidfile_write(GUI_PID_PATH, os.getpid(), kind='gui', port=c['web_port'])
     srv = _QuietServer(('127.0.0.1', c['web_port']), ConsoleHandler)
     srv.daemon_threads = True
     url = 'http://127.0.0.1:%d/' % c['web_port']
-    print('控制台：%s   （关闭此窗口即退出控制台，内核继续运行；停止内核用 aiproxy.cmd stop）' % url)
+    print('控制台：%s   （界面右上角 — 最小化到托盘 / ✕ 关闭可选退出；托盘右键可退出程序并停代理）' % url)
     print('看门狗：每 %d 秒验证一次当前节点，连续 2 次失败自动重选' % int(c.get('watch_interval', 300)))
     threading.Thread(target=watchdog, daemon=True).start()
     # 内核自愈守护：内核意外退出 30s 内自动拉起（用户手动 stop 不受影响）
@@ -4757,14 +5013,27 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
     try:
         icon_path = os.path.join(ROOT, 'aiproxy.ico')
         if os.path.exists(icon_path):
-            tray = _TrayIcon(icon_path, 'aiproxy 代理控制台', [
-                ('打开控制台', 'open'),
-                ('立即测速换最快节点', 'repick'),
-                ('验证 AI 可用性', 'verify'),
-                ('重启内核', 'restart'),
-                ('停止内核', 'stop'),
-                ('退出程序（停代理）', 'quit')])
+            def _tray_dynamic():
+                """托盘右键菜单 + 悬停提示（每次现取）：内核没跑时把验证/测速/重启/停止置灰。"""
+                alive = bool(pid_alive(read_pid()))
+                hwnd_w, _ = find_console_window(include_hidden=True)
+                vis = _window_visible(hwnd_w) if hwnd_w else False
+                tip = 'aiproxy 代理控制台\n内核：%s' % (('运行中 · 127.0.0.1:%s' % cfg().get('port', 7898)) if alive else '未运行')
+                items = [
+                    ('显示控制台窗口', 'open', True),
+                    ('最小化到托盘', 'minimize', bool(hwnd_w) and vis),
+                    ('---', '---', True),
+                    ('验证 AI 可用性', 'verify', alive),
+                    ('立即测速换最快节点', 'repick', alive),
+                    ('重启内核', 'restart', alive),
+                    ('停止内核', 'stop', alive),
+                    ('---', '---', True),
+                    ('退出程序（停代理）', 'quit', True),
+                ]
+                return tip, items
+            tray = _TrayIcon(icon_path, 'aiproxy 代理控制台', dynamic=_tray_dynamic)
             tray.actions['open'] = lambda: activate_edge_window()
+            tray.actions['minimize'] = lambda: minimize_console_window()
             tray.actions['stop'] = lambda: run_job('stop', cmd_stop)
             tray.actions['repick'] = lambda: run_job('repick', lambda: (pick_best(verbose=True), pick_global(verbose=True)))
             tray.actions['verify'] = lambda: run_job('verify', lambda: verify_public(verify_via_proxy(core_indices('ai'), timeout=12)))
@@ -4772,7 +5041,7 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
             tray.actions['quit'] = _tray_quit
             tray.start()
             _TRAY_SLOT[0] = tray
-            print('系统托盘图标已启动（左键打开控制台，右键菜单）')
+            print('系统托盘图标已启动（左键打开/恢复控制台，右键菜单）')
     except Exception as e:
         print('托盘图标启动失败（不影响控制台）：%s' % e)
     try:
