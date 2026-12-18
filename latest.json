@@ -2,8 +2,8 @@
   "version": "1.0.0",
   "asset": "aiproxy-1.0.0-win-x64.zip",
   "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.0.0-win-x64.zip",
-  "sha256": "63a18a00ad2ab86ff7fa9445faf95fa40abac19a58d00c2b27e2febec8e0e1f9",
-  "size": 154783,
-  "time": "2026-12-17 23:10:25",
-  "notes": "V1.0 正式版：双组分流（AI 组 / 外网组）、真实端点可达性优选、看门狗自愈、地区池分组、规则热重载、Web 控制台、程序自更新；国内站点直连、默认不设系统代理/TUN。"
+  "sha256": "6f04bbaea5d202abee5af8b037e45f1762f0b7821396b4eec41e7d1fef060146",
+  "size": 156250,
+  "time": "2026-12-18 11:20:31",
+  "notes": "双组分流（AI 组 / 外网组）、内置外网域名表、规则开关、程序自更新、窗口尺寸可调；系统代理排除列表补国内模型平台直连；订阅更新直连优先避免 CDN 缓存旧版，默认源按 URL 去重；修 Claude Cloudflare 403 挑战被误判为节点不可用；修命令行优选与 GUI 并存时旧内存状态覆盖磁盘新状态、控制台节点/验证结果显示陈旧；关闭不必要的 geo 库自动更新以消除启动噪音；新增 Simular/box（simular.ai）与 Sai API（sai.work）走 AI 组；国内模型直连清单扩充至通义千问/混元/元宝/文心/可灵/Kimi；补齐 geosite 数据消除内核启动 GEO 报错噪音；更新清单优先经代理取最新 raw，避免 CDN 缓存旧版误报降级；首启自动补齐 geosite 数据（失败忽略，不阻塞启动）；修内核自愈守护连败计数失效（改为同步直调启动、按真实结果累计连败，5 连败退避 5 分钟，避让进行中的长操作，空固定节点不再写坏 bad 表）；国内直连补文心 wenxin.baidu.com、百炼 bailian.aliyun.com、即梦/剪映 jianying.com；海外补 Agents Anywhere（agents-anywhere.com）与 Magpie 官网 usemagpie.ai 走 AI 组；系统代理排除列表补 baidu.com、jianying.com；坏节点黑名单加 30 分钟 TTL 自动释放，临时失败不再被永久拉黑；清理内置通用表重复的 spotify/pixiv 规则条目；新增 Gemini 专用测速组 AI-Google-AUTO（按 gemini.google.com 实测延迟选节点，修复 Gemini 偶发连不上），看门狗轻探测补测 Gemini，智能优选同步锁定 AI-Google 组；默认订阅名改为 GitHub精选 / 本地台湾节点；默认验证目标按常用顺序 Muse → Google → GitHub 排列"
 }
