@@ -304,7 +304,6 @@ function renderHome(light) {
     <div class="qt-grid">
     <div class="toggle-row"><div class="t"><b>系统代理</b><span>${sp.enabled ? (sp.mine ? '已由 aiproxy 接管 → 127.0.0.1:' + s.port + '（国内仍按规则直连）' : '被其它软件占用：' + esc(sp.owner || sp.server || '') + '，未改动') : '关闭 · 浏览器 / 系统不走代理'}</span></div><button class="switch ${sp.enabled && sp.mine ? 'on' : ''}" data-act="sysproxy" data-on="${sp.enabled && sp.mine ? '0' : '1'}" title="开/关系统代理"></button></div>
     <div class="toggle-row"><div class="t"><b>TUN 模式</b><span>${s.tun && s.tun.active ? '网络层接管，全部应用免配置走代理' : (s.tun && s.tun.enabled ? '已开启，等待管理员内核加载' : '关闭。开启后浏览器 / Electron / Python 全自动走代理')}</span></div><button class="switch ${s.tun && s.tun.enabled ? 'on' : ''}" data-act="tun-toggle" data-on="${s.tun && s.tun.enabled ? '0' : '1'}" title="开/关 TUN 模式"></button>${s.tun && s.tun.enabled && !s.tun.active && !s.admin ? '<button class="btn sm" data-act="tun-elevate" title="弹出 UAC，以管理员身份重启控制台与内核">管理员重启</button>' : ''}</div>
-    <div class="toggle-row"><div class="t"><b>代理模式</b><span>${({ rule: '规则：仅 AI 域名与外网通用站走代理，国内全部直连', global: '全局：所有出站经 AI 组，需开系统代理或 TUN', direct: '直连：全部不经代理，临时排障用' }[mode] || '')}</span></div><div class="seg mini">${['rule', 'global', 'direct'].map(m => '<button data-act="mode" data-mode="' + m + '" class="' + (mode === m ? 'active' : '') + '">' + ({ rule: '规则', global: '全局', direct: '直连' }[m]) + '</button>').join('')}</div></div>
     <div class="toggle-row"><div class="t"><b>开机自启</b><span>登录后静默启动内核与看门狗（不弹窗）</span></div><button class="switch ${s.autostart ? 'on' : ''}" data-act="autostart" data-on="${s.autostart ? '0' : '1'}"></button></div>
     <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${s.watch_interval}s 验证节点，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
     <div class="toggle-row"><div class="t"><b>内核</b><span>${running ? '运行中 · 点击关闭内核' : '已停止 · 点击启动内核'}</span></div><button class="switch ${running ? 'on' : ''}" data-act="core" data-on="${running ? '0' : '1'}"></button></div>
@@ -552,12 +551,15 @@ async function loadManifest() {
   const r = await api('/api/manifest'); UI.manifest = r;
   const m = r.manifest;
   if (!m) { box.innerHTML = `<div class="card"><h2>节点仓库 <span class="right"><a href="${esc(r.repo)}" target="_blank" rel="noopener">${esc(r.repo.replace('https://github.com/', 'github.com/'))}</a><button class="btn sm" data-act="manifest-refresh">刷新</button></span></h2><div class="mut">${esc(r.err || '读取 manifest 失败')}</div></div>`; return; }
-  const have = new Set(r.subs || []);
-  const files = [['clash-verified.yaml', '精选（加密、按国家均衡）', m.encrypted + ' 加密节点'], ['clash-full.yaml', '全量（含明文）', m.total + ' 节点']]
-    .concat(Object.entries(m.files && m.files.by_country || {}).map(([cc, fn]) => [fn, cc + ' 国家包', (m.by_country && m.by_country[cc] || 0) + ' 节点']));
+  const have = new Set((r.subs || []).map(x => (x && x.url) || x));
+  const mainFile = (m.files && m.files.main) || 'clash-verified.yaml';
+  const mainCnt = (m.total || 0) + ' 节点 · ' + (m.encrypted || 0) + ' 加密';
+  const regionLine = Object.entries(m.by_country || {}).sort((a, b) => b[1] - a[1]).map(([cc, n]) => cc + ' ' + n).join(' · ');
+  const files = [[mainFile, '精选节点', mainCnt]];
   box.innerHTML = `<div class="card"><h2>节点仓库 <span class="right"><a href="${esc(r.repo)}" target="_blank" rel="noopener">${esc(r.repo.replace('https://github.com/', 'github.com/'))}</a><span class="pill on">更新 ${esc(m.updated_at || '—')}</span><button class="btn sm" data-act="manifest-refresh">刷新</button></span></h2>
-    <div class="mut" style="font-size:12px;margin-bottom:10px">GitHub Actions 每 3 小时：17 个免费源 → mihomo 测活 → 外网复验 → 按国家拆分。订阅就是这里的文件，软件「更新订阅」= 拉最新产物。香港节点已被排除（AI 服务对港区出口返回 400）。</div>
-    <div class="chips" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr))">${files.map(([fn, title, cnt]) => { const on = have.has('仓库-' + fn.replace('clash-', '').replace('.yaml', '')); return `<div class="chip ${on ? 'sel' : ''}" style="cursor:default"><div class="nm"><b>${esc(title)}</b><br><span class="mut">${esc(fn)} · ${esc(cnt)}</span></div>${on ? '<span class="pill on">已添加</span>' : `<button class="btn sm primary" data-act="repoadd" data-file="${esc(fn)}">添加</button>`}</div>`; }).join('')}</div></div>`;
+    <div class="mut" style="font-size:12px;margin-bottom:10px">GitHub Actions 每 3 小时：免费源 → mihomo 测活 → 外网复验。订阅就是这里的文件，软件「更新订阅」= 拉最新产物。香港节点已被排除（AI 服务对港区出口返回 400）。</div>
+    <div class="chips" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr))">${files.map(([fn, title, cnt]) => { const on = have.has(r.repo + fn); return `<div class="chip ${on ? 'sel' : ''}" style="cursor:default"><div class="nm"><b>${esc(title)}</b><br><span class="mut">${esc(fn)} · ${esc(cnt)}</span></div>${on ? '<span class="pill on">已添加</span>' : `<button class="btn sm primary" data-act="repoadd" data-file="${esc(fn)}">添加</button>`}</div>`; }).join('')}</div>
+    ${regionLine ? '<div class="mut" style="font-size:12px;margin-top:8px">地区分布：' + esc(regionLine) + '</div>' : ''}</div>`;
 }
 
 /* ---------------------------------------------------------------- 连接 */
@@ -688,7 +690,7 @@ async function renderSettings(light) {
         <div class="set-row"><div class="t"><b>吞吐测速</b><span>经当前节点下载 2 MB 测速</span></div><button class="btn sm" data-act="speed" ${s.running ? '' : 'disabled'}>测速</button></div>
       </div>
       <div class="card"><h2>节点过滤</h2>
-        <div class="mut" style="font-size:12px;margin-bottom:8px">排除类型（不进 AI 池）</div>
+        <div class="mut" style="font-size:12px;margin-bottom:8px">排除类型（不进 AI 池；勾选后点底部「保存设置」生效）</div>
         <div class="row" id="set-types">${types.map(t => `<button class="btn sm ${ex.includes(t) ? 'primary' : ''}" data-act="set-type" data-val="${t}">${t}</button>`).join('')}</div>
         <div class="mut" style="font-size:12px;margin:8px 0">排除地区（节点名含地区码；香港对 Google/OpenAI/Anthropic 返回 400，默认排除）</div>
         <div class="row" id="set-regions">${Object.entries(REGIONS).map(([c, n]) => `<button class="btn sm ${rg.includes(c) ? 'primary' : ''}" data-act="set-region" data-val="${c}">${n}</button>`).join('')}</div>
@@ -736,15 +738,6 @@ async function renderEnvTable(el) {
     <b>Git</b><div><code class="copy" data-copy="${esc(e.git)}" title="点击复制">${esc(e.git)}</code></div>
     <b>curl</b><div><code class="copy" data-copy="curl.exe --proxy ${esc(e.proxy)} https://gemini.google.com" title="点击复制">curl.exe --proxy ${esc(e.proxy)} …</code></div></div>
     <div class="mut" style="font-size:12px;margin-top:8px">仅命令级临时指定，用完即清；不写全局环境变量、不改系统代理。</div>`;
-}
-async function saveSettings(restartOk) {
-  const body = { port: +$('#set-port').value, api_port: +$('#set-api').value, web_port: +$('#set-web').value, test_url: $('#set-testurl').value.trim(), watch_interval: Math.max(60, +$('#set-watch').value || 300), log_level: UI._segLog || ($('#set-loglevel .active') || {}).dataset ? (($('#set-loglevel .active') || {}).dataset || {}).val : undefined, theme: (($('#set-theme .active') || {}).dataset || {}).val };
-  const r = await api('/api/settings', body);
-  if (r.error) { toast('保存失败：' + r.error, 'bad'); return; }
-  UI.env = null;
-  if (r.restart_needed) { if (restartOk) { toast('已保存，重启内核生效…'); runJob('restart'); } else toast('已保存；端口/日志级别改动需重启内核生效', 'warn'); }
-  else toast('已保存', 'ok');
-  await tick(); renderSettings();
 }
 function openSubDialog(name, url) {
   modal(name ? '编辑订阅' : '添加订阅',
@@ -927,7 +920,7 @@ document.addEventListener('click', async e => {
   }
   if (act === 'update-check') { el.disabled = true; el.textContent = '检查中…'; const r = await api('/api/version?force=1'); el.disabled = false; el.textContent = '检查更新'; if (r.error) toast('检查失败：' + r.error, 'bad'); else { const u = updateInfo(r); toast(u.hasNew ? '发现新版 ' + u.ver : '已是最新 ' + (r.app_version || ''), u.hasNew ? 'ok' : 'warn'); await tick(); } return; }
   if (act === 'update-apply') {
-    if (!confirm('将下载并应用最新版，覆盖当前程序文件（自动备份旧版到 D:\\Backup\\aiproxy）。内核会重启。确定？')) return;
+    if (!confirm('将下载并应用最新版，覆盖当前程序文件（旧版自动备份到程序目录 run\\backup）。内核会重启。确定？')) return;
     const r = await api('/api/update', { apply: true });
     if (r && r.ok) { toast('更新完成，正在重启内核与控制台…', 'ok'); setTimeout(() => location.reload(), 1500); }
     else toast('更新失败：' + ((r && r.error) || '未知'), 'bad');

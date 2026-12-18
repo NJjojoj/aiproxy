@@ -3509,7 +3509,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         elif p == '/api/manifest':
             m = repo_manifest(force='force' in qs)
             self._json({'repo': SUB_REPO_RAW, 'raw': SUB_REPO_RAW, 'manifest': m['data'], 'via': m['via'], 'err': m['err'],
-                        'subs': [s['name'] for s in cfg()['subs']]})
+                        'subs': [{'name': s['name'], 'url': s.get('url', '')} for s in cfg()['subs']]})
         elif p == '/api/verify':
             if not is_running():
                 self._json({'error': 'not running'}, 503)
