@@ -1,9 +1,9 @@
 {
-  "version": "1.1.2",
-  "asset": "aiproxy-1.1.2-win-x64.zip",
-  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.2-win-x64.zip",
-  "sha256": "a754ca94e86b6bd0f5a2a9a3c2e250a746cbdee81e03f7336e076753a8d0e686",
-  "size": 527794,
-  "time": "2026-12-18 18:30:16",
-  "notes": "V1.1.2 修复「控制台自己关了」：窗口守护原先靠按标题枚举窗口判断界面是否还在，WebView2 初始化期标题未就绪、又多了个 1×1 辅助窗口，会连续认不到；3 秒后判成关窗，还用树杀清理宿主——宿主是后端父进程，结果连自己一起被杀，表现为窗口起来十几秒就消失、系统代理跟着断。现在改成按宿主进程存活判断（最小化到托盘算在），收尾不再树杀、不杀自己。同版加改动类接口访问日志（[api] 行写进 logs\\gui.out.log），系统代理这类开关谁点的、几点点的，事后能直接查。V1.1.1：订阅源扩到 6 个（GitHub精选 / ermaozi 聚合 442 节点 / Anaers 大池 / rip / Pawdroid / freefq），默认启用前两个，订阅下载走 CDN 快路径不再卡 BUSY；新池 809 节点实测 ChatGPT / Claude / Muse / AI Studio / Codex 全通。V1.1：控制台本体化，界面由内置 WebView2 宿主 aiproxy.exe 承载，双击即开窗，不再借 Edge、不闪 cmd 黑框；单实例复用窗口，最小化到托盘后双击找回；窗口几何记忆；重启控制台先收旧窗再拉新窗；关窗只退界面，内核与系统代理继续；fake-ip 白名单（Muse/OpenAI/Anthropic/Gemini）"
+  "version": "1.1.3",
+  "asset": "aiproxy-1.1.3-win-x64.zip",
+  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.3-win-x64.zip",
+  "sha256": "9c31dba112069a6b3bfd8a63572e3d1c8da5c4e5be078e2a3624037e83b76057",
+  "size": 533878,
+  "time": "2026-12-19 21:33:42",
+  "notes": "V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。"
 }
