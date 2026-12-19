@@ -1,6 +1,6 @@
 {
   "name": "@local/aiproxy",
-  "version": "1.0.0",
+  "version": "1.1.3",
   "private": true,
   "description": "私人专用 · AI 专用分流代理（mihomo 内核）",
   "main": "aiproxy.py",
@@ -10,6 +10,7 @@
     "rules/",
     "web/",
     "tools/",
+    "runtime/webview/",
     "tw_nodes.yaml"
   ]
 }

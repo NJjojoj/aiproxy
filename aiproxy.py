@@ -74,8 +74,23 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.0.0'
-VERSION_LABEL = 'V1.0 正式版'
+VERSION = '1.1.3'
+VERSION_LABEL = 'V1.1.3 正式版'
+
+# fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
+# 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
+# 2026-12-18 逐个查过官方口径后确认（依据见各条注释）：
+#   Muse(meta)  —— muse.ai 只在 49 个国家/地区 + 香港上架，中国大陆不在名单，登录要做「Continue with Meta」地区校验
+#   OpenAI      —— chatgpt.com 支持名单不含中国大陆 / 香港 / 澳门；oaistatic、oaiusercontent 是它的登录与头像 CDN
+#   Anthropic   —— Supported Regions 名单 185 个地区，不含中国大陆 / 香港 / 澳门；2026-04 起登录还要 Persona 实名
+#   Google      —— gemini.google.com 网页版港澳可用、中国大陆仅 Workspace；AI Studio 与 Gemini API 连港澳都没开
+# 故意没放：Perplexity（无官方国家名单，403 是 Cloudflare 挑战，假 IP 治不了）、
+#   Grok/x.ai（xAI 未公布国家名单，按 IP 可用性算，要用再自行加）、Copilot（中国大陆排除但港澳可用）
+# 追加格式：'+.example.com' 表示含全部子域（内核按 domain-suffix 匹配）。
+FAKE_IP_DOMAINS = ['+.muse.ai',
+                   '+.openai.com', '+.chatgpt.com', '+.oaistatic.com', '+.oaiusercontent.com',
+                   '+.anthropic.com', '+.claude.ai',
+                   '+.gemini.google.com', '+.aistudio.google.com', '+.generativelanguage.googleapis.com']
 
 GROUP = 'AI'
 GROUP_AUTO = 'AUTO'
@@ -135,8 +150,21 @@ REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/aiproxy/main/'
 REPO_PROG = REPO_RAW
 # 订阅源仓库（节点订阅产物，独立于程序仓库：多源聚合 → Actions 定时测活 → 单一全量订阅）
 SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
+# 2026-12-18 逐个实测（本机 7898 代理抓取）：HTTP 200 + 体量 + 节点数如下。
+# 已 404 不再收录：aiboboxx/clashfree、mfuu/v2ray、vveg26/get_proxy、ndsdhyy/clash。
+#   ermaozi     742KB / 180 节点（clash yaml，社区长期维护）
+#   anaer/Sub   489KB / 1801 节点（超大池，杂节点多，默认关：全量测速很慢）
+#   ripaojiedian 196KB / 31 节点
+#   Pawdroid    8.7KB / 20 条（base64 分享链接，程序自动转 yaml）
+#   freefq      6.7KB / 15 条（base64 分享链接）
+# 公共免费源的公共风险：出口不可控、可能记录流量，只用来查资料/过流量，不要在上面登录重要账号。
 REPO_SUBS = [
     {'name': 'GitHub精选', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
+    {'name': 'ermaozi 聚合', 'url': 'https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml', 'enabled': True},
+    {'name': 'Anaers 大池', 'url': 'https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml', 'enabled': False},
+    {'name': 'rip 免费池', 'url': 'https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash', 'enabled': False},
+    {'name': 'Pawdroid 免费', 'url': 'https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub', 'enabled': False},
+    {'name': 'freefq 免费', 'url': 'https://raw.githubusercontent.com/freefq/free/master/v2', 'enabled': False},
 ]
 # 节点名含这些地区码就不进 AI 池（Google/OpenAI/Anthropic 对香港出口返回 400 User location is not supported）
 REGION_PAT = {
@@ -306,11 +334,24 @@ def load_json(p, default):
 
 
 def save_json(p, obj):
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+    """原子写：临时名带 pid+线程号（原来固定 .tmp，多线程同时写同一文件会互相截断，
+    一方 os.replace 会把另一方的半成品换上去），并加锁串行化，避免 state.json/config.json 写坏。"""
+    os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
+    tmp = '%s.%d.%d.tmp' % (p, os.getpid(), threading.get_ident())
+    with _SAVE_LOCK:
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(obj, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, p)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+
+
+_SAVE_LOCK = threading.Lock()
 
 
 _cfg = None
@@ -706,6 +747,13 @@ def kill_proc(pid, tree=True):
     if not pid or not proc_alive(pid):
         return False
     try:
+        # 2026-12-18 诊断：谁在杀窗口进程（排查控制台无故消失）
+        import traceback as _tb
+        st = [f.name for f in _tb.extract_stack()[-4:-1]]
+        print('[kill] pid=%s tree=%s by %s' % (pid, tree, ' <- '.join(st)))
+    except Exception:
+        pass
+    try:
         cmd = ['taskkill', '/PID', str(pid), '/F'] + (['/T'] if tree else [])
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         return not proc_alive(pid)
@@ -732,6 +780,46 @@ def _exe_name(pid):
             k32.CloseHandle(h)
     except Exception:
         return ''
+
+
+# ---- 控制台窗口宿主（2026-12-18）---------------------------------------------
+# 界面从 msedge.exe --app 换成自带宿主后，2026-12-18 再进一步：宿主 exe 直接叫 aiproxy.exe，
+# 双击就是它（任务管理器/任务栏里主程序就是 aiproxy），它负责起后端并开窗；后端 python 改名
+# aiproxy-core.exe 跑在后台。python 自己（命令行模式）需要开窗时仍会用 UI_HOST 拉起宿主。
+UI_HOST = os.path.join(ROOT, 'runtime', 'webview', 'aiproxy.exe')
+CORE_EXE = os.path.join(ROOT, 'runtime', 'aiproxy-core.exe')
+
+
+def is_ui_host(exe_name):
+    """进程名是否属于控制台窗口宿主（新版 aiproxy.exe / 旧版 aiproxy-host.exe）。
+    后端自己叫 aiproxy-core.exe，所以 'aiproxy.exe' 只会是宿主，不会误判。"""
+    n = (exe_name or '').lower()
+    return n == 'aiproxy.exe' or n.startswith('aiproxy-host') or n.startswith('aiproxy_host')
+
+
+def webview2_version():
+    """本机 WebView2 运行时版本，未安装返回空串（查注册表，两种安装范围都看）。"""
+    try:
+        import winreg
+        key = r'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+        for root, path in ((winreg.HKEY_LOCAL_MACHINE, key),
+                           (winreg.HKEY_LOCAL_MACHINE, key.replace('WOW6432Node\\', '')),
+                           (winreg.HKEY_CURRENT_USER, key.replace('WOW6432Node\\', ''))):
+            try:
+                with winreg.OpenKey(root, path) as k:
+                    pv = str(winreg.QueryValueEx(k, 'pv')[0] or '')
+                    if pv and pv != '0.0.0.0':
+                        return pv
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return ''
+
+
+def ui_host_ready():
+    """宿主可用 = 可执行文件在 + WebView2 运行时已安装。"""
+    return os.path.exists(UI_HOST) and bool(webview2_version())
 
 
 def port_listening(port, host='127.0.0.1', timeout=0.35):
@@ -861,6 +949,12 @@ def console_windows(title_hint='aiproxy', include_hidden=False):
         def cb(hwnd, lparam):
             if not include_hidden and not u.IsWindowVisible(hwnd):
                 return True
+            # 2026-12-18：WebView2 宿主会额外建一个 1×1 的隐藏辅助窗口，标题里也带 aiproxy，
+            # 尺寸过小的直接跳过，免得激活/关闭时认错窗口。
+            wr = wintypes.RECT()
+            u.GetWindowRect(hwnd, ctypes.byref(wr))
+            if (wr.right - wr.left) < 100 or (wr.bottom - wr.top) < 100:
+                return True
             n = u.GetWindowTextLengthW(hwnd)
             if n <= 0:
                 return True
@@ -870,12 +964,14 @@ def console_windows(title_hint='aiproxy', include_hidden=False):
                 return True
             pid = ctypes.c_ulong()
             if u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value:
-                cl = proc_cmdline(pid.value)
-                if cl and '--app=' not in cl.lower():
-                    return True  # 标题撞车的普通浏览器标签页，跳过
-                if not cl and not _exe_name(pid.value).startswith('msedge'):
-                    return True  # cmdline 读不到又不是 msedge（如本程序托盘的隐藏消息窗）
-                hits.append((int(hwnd), int(pid.value)))
+                cl = proc_cmdline(pid.value) or ''
+                nm = _exe_name(pid.value) or ''
+                # 2026-12-18：控制台改成自带 WebView2 宿主（aiproxy-host.exe），它没有 --app= 参数，
+                # 按进程名直接认；老路径（msedge --app）保持原判据。
+                if is_ui_host(nm) or '--app=' in cl.lower():
+                    hits.append((int(hwnd), int(pid.value)))
+                elif not cl and nm.startswith('msedge'):
+                    hits.append((int(hwnd), int(pid.value)))  # cmdline 读不到但确实是 msedge（拒绝 PROCESS_VM_READ）
             return True
         cb_ref = EnumProc(cb)
         u.EnumWindows(cb_ref, 0)
@@ -891,14 +987,14 @@ def find_console_window(title_hint='aiproxy', include_hidden=False):
 
 
 def edge_alive():
-    """Edge 控制台窗口三重确认：记录的 pid 活 + 进程名 msedge + 该 pid 确实持有控制台窗口。
+    """控制台窗口三重确认：记录的 pid 活 + 进程名对本程序（WebView2 宿主 / msedge）+ 该 pid 确实持有控制台窗口。
     返回 (是/否, pid)。"""
     rec = pidfile_read(EDGE_PID_PATH)
     pid = int(rec.get('pid') or 0)
     if not pid or pid == os.getpid() or not proc_alive(pid):
         return False, 0
     nm = _exe_name(pid)
-    if nm and not nm.startswith('msedge'):
+    if nm and not (is_ui_host(nm) or nm.startswith('msedge')):
         return False, 0
     _hwnd, wpid = find_console_window(include_hidden=True)
     if wpid != pid:
@@ -1548,7 +1644,10 @@ def cmd_sub_update(only=None):
                 with open(fp, 'rb') as f:
                     data, via = f.read(), 'local'
             else:
-                data, via, hdrs = _fetch(s['url'], timeout=40, prefer_fresh=True)
+                # 2026-12-18：订阅下载不再 prefer_fresh（订阅内容对几分钟的 CDN 缓存不敏感），
+                # 走 jsDelivr → 镜像 的快路径；prefer_fresh 会先直连 raw，国内多半挂 40s×4 次才轮到代理，
+                # 一次订阅更新能拖到好几分钟，期间 BUSY 把所有其它操作都拒了。
+                data, via, hdrs = _fetch(s['url'], timeout=25, prefer_fresh=False)
         except Exception as e:
             print('  ✗ %-20s %s' % (s['name'], e))
             continue
@@ -2175,14 +2274,19 @@ def build_core_config():
     # 现按源码：enhanced-mode=fake-ip + fake-ip-range + fake-ip-filter（排除 Windows 联网检测）。
     # nameserver 分流：国内域走阿里 DoH（直连快、不污染），代理域走 8.8.8.8 经内核出站；
     # proxy-server-nameserver 专解析节点服务器域名（直连，避免鸡生蛋）。
+    # fake-ip 只罩住「登录 / 注册会被地区卡」的 AI 域名（whitelist 模式）：
+    #   这些站点的登录页、验证码、注册流程会核对客户端解析结果与出口地区，走假 IP 交给代理解析更稳；
+    #   其它站点（含内网、国内站、Windows 联网检测）一律真实解析，避免拿到 198.18.x.x 导致打不开。
+    #   2026-12-18 改：原来 fake-ip 全局生效（只排除了 msft 几条），副作用大于收益。
+    FAKE_IP_AI = FAKE_IP_DOMAINS
     dns = {
         'enable': True,
         'listen': '127.0.0.1:%d' % (c['api_port'] + 1),
         'ipv6': False,
         'enhanced-mode': 'fake-ip',
         'fake-ip-range': '198.18.0.1/16',
-        'fake-ip-filter': ['dns.msftnsci.com', 'www.msftnsci.com', 'www.msftconnecttest.com',
-                           '+.msftconnecttest.com', '+.msftnsci.com'],
+        'fake-ip-filter-mode': 'whitelist',   # 白名单：只有 fake-ip-filter 里的域名用假 IP
+        'fake-ip-filter': FAKE_IP_AI,
         'default-nameserver': ['223.5.5.5', '119.29.29.29'],
         'nameserver': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
         'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
@@ -3172,7 +3276,44 @@ def set_autostart(on):
     return True, '已设置开机自启：%s' % p
 
 
-def status_payload():
+_STATUS_CACHE = {'t': 0.0, 'v': None}
+STATUS_TTL = 1.2       # 秒；页面 2.5s 轮询一次，多个标签页/重复刷新时省掉重复的内核请求
+
+_RULES_COUNT = {'key': None, 'n': 0}
+
+
+def rules_count():
+    """只为了给页面显示规则条数，别每次轮询都重读两个规则文件再拼 600 条字符串。
+    规则文件或内核配置一变（mtime 变）才重算。"""
+    try:
+        key = (os.path.getmtime(RULES_PATH), os.path.getmtime(RULES_GOOGLE_PATH),
+               os.path.getmtime(CORE_CFG) if os.path.exists(CORE_CFG) else 0)
+    except Exception:
+        return len(build_rules())
+    if _RULES_COUNT['key'] != key:
+        _RULES_COUNT['key'] = key
+        _RULES_COUNT['n'] = len(build_rules())
+    return _RULES_COUNT['n']
+
+
+def status_invalidate():
+    """任何会改变状态的 POST/DELETE 后调用，让下一次 /api/status 重新采。"""
+    _STATUS_CACHE['t'] = 0.0
+
+
+def _group_nows(names):
+    """一次 GET /proxies 拿全各组当前节点。原来每组各发一次 /proxies/<组>，状态轮询一次打 3 发。"""
+    out = {n: '' for n in names}
+    r = api('GET', '/proxies', timeout=10)
+    for name, p in (r.get('proxies') or {}).items():
+        if name in out and p.get('type') in GROUP_TYPES:
+            out[name] = p.get('now', '')
+    return out
+
+
+def status_payload(fresh=False):
+    if not fresh and _STATUS_CACHE['v'] is not None and time.time() - _STATUS_CACHE['t'] < STATUS_TTL:
+        return _STATUS_CACHE['v']
     c = cfg()
     st = state()
     v = api('GET', '/version', timeout=3)
@@ -3182,9 +3323,8 @@ def status_payload():
     ggnow = ''
     if running:
         try:
-            now, _ = current_selection()
-            gnow, _ = current_selection(GROUP_G)
-            ggnow, _ = current_selection(GROUP_AI_GOOGLE)
+            gnows = _group_nows((GROUP, GROUP_G, GROUP_AI_GOOGLE))
+            now, gnow, ggnow = gnows[GROUP], gnows[GROUP_G], gnows[GROUP_AI_GOOGLE]
             nodes = all_nodes()
             mode = core_mode()
         except Exception:
@@ -3197,7 +3337,7 @@ def status_payload():
             uptime = int(time.time() - os.path.getmtime(PID_PATH))
         except Exception:
             pass
-    return {
+    out = {
         'running': running, 'version': v.get('version', ''), 'pid': read_pid() if running else 0,
         'admin': is_running_as_admin(),
         'port': c['port'], 'api_port': c['api_port'], 'web_port': c['web_port'],
@@ -3217,13 +3357,14 @@ def status_payload():
         'sysproxy': {'enabled': en, 'server': sv, 'owner': owner, 'mine': sv == mine, 'recorded': st.get('sysproxy') or 'off'},
         'tun': {'enabled': bool(c.get('tun_enabled')), 'stack': c.get('tun_stack') or 'system',
                 'active': bool(c.get('tun_enabled') and running and is_running_as_admin())},
-        'dns': {'nameserver': c.get('dns_nameserver') or [], 'fake_ip': bool(c.get('dns_fake_ip'))},
+        'dns': {'nameserver': c.get('dns_nameserver') or [], 'fake_ip': bool(c.get('dns_fake_ip')),
+                'fake_ip_domains': FAKE_IP_DOMAINS},
         'watch_interval': int(c.get('watch_interval', 300)),
         'watchdog_ok': st.get('watch_last_ok', 0), 'watchdog_bad': st.get('bad', {}),
         'autostart': autostart_enabled(), 'theme': c.get('theme', 'system'),
         'subs': [{'name': s['name'], 'url': s['url'], 'count': s.get('count', 0), 'cached': s.get('cached', '-'),
                   'enabled': s.get('enabled', True), 'via': s.get('via', ''), 'userinfo': s.get('userinfo') or {}} for s in c['subs']],
-        'rules_count': len(build_rules()), 'root': ROOT, 'core_version': CORE_VERSION, 'app_version': VERSION,
+        'rules_count': rules_count(), 'root': ROOT, 'core_version': CORE_VERSION, 'app_version': VERSION,
         'app_label': VERSION_LABEL,
         'repo': REPO, 'repo_raw': REPO_RAW, 'repo_prog': REPO_PROG, 'sub_repo': SUB_REPO_RAW,
         'update': latest_release(),
@@ -3231,6 +3372,9 @@ def status_payload():
                                             'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size',
                                             'close_action', 'cache_auto_clean')},
     }
+    _STATUS_CACHE['t'] = time.time()
+    _STATUS_CACHE['v'] = out
+    return out
 
 
 _REPO_MANIFEST = {'t': 0, 'data': None, 'via': '', 'err': ''}
@@ -3252,8 +3396,39 @@ def repo_manifest(force=False):
 
 _LATEST = {'t': 0, 'data': None, 'via': '', 'err': '', 'checking': False}
 UPDATE_FILES = ('aiproxy.py', 'aiproxy.cmd', 'README.md', '交付说明.md')   # 自更新只覆盖这些 + web/ tools/，不碰配置/订阅/规则/内核/运行时
-UPDATE_DIRS = ('web', 'tools')
+UPDATE_DIRS = ('web', 'tools', 'runtime/webview')
 BACKUP_DIR = os.path.join(ROOT, 'run', 'backup')
+
+
+def _copy_over(src, dst):
+    """覆盖单个文件：目标被占用（正在运行的 exe/dll）时先改名让位，再把新文件写进去。
+    Windows 允许重命名运行中的程序文件，但不允许直接覆盖，所以自更新必须先让位。"""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        shutil.copy2(src, dst)
+        return True
+    except (PermissionError, OSError):
+        pass
+    try:
+        if os.path.exists(dst):
+            os.replace(dst, dst + '.old-' + time.strftime('%H%M%S'))
+        shutil.copy2(src, dst)
+        return True
+    except Exception:
+        return False
+
+
+def _merge_tree(src_dir, dst_dir):
+    """按文件合并目录（不整目录删除重建），供自更新覆盖 web/ tools/ runtime/webview。"""
+    for base, _dirs, files in os.walk(src_dir):
+        rel = os.path.relpath(base, src_dir)
+        target = dst_dir if rel == '.' else os.path.join(dst_dir, rel)
+        try:
+            os.makedirs(target, exist_ok=True)
+        except Exception:
+            continue
+        for f in files:
+            _copy_over(os.path.join(base, f), os.path.join(target, f))
 
 
 def _latest_load(force):
@@ -3279,6 +3454,24 @@ def _latest_load(force):
     _LATEST['checking'] = False
 
 
+def _ver_key(v):
+    """把 1.1.10 这类版本串转成可比较元组，非数字段按 0 处理。"""
+    parts = []
+    for seg in str(v or '').strip().lstrip('vV').split('.'):
+        num = ''
+        for ch in seg:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        parts.append(int(num) if num else 0)
+    return tuple(parts) or (0,)
+
+
+def ver_newer(remote, local):
+    """远端是否真的比本地新。旧版本 / 同版本都返回 False，避免把降级当成更新。"""
+    return _ver_key(remote) > _ver_key(local)
+
 def latest_release(force=False):
     """程序自身发布信息（仓库 aiproxy/latest.json）。后台线程拉取，状态页永不因此卡住；缓存 30 分钟，失败 3 分钟后再试。"""
     ttl = 1800 if not _LATEST['err'] else 180
@@ -3287,7 +3480,7 @@ def latest_release(force=False):
         threading.Thread(target=_latest_load, args=(force,), daemon=True).start()
     out = dict(_LATEST)
     d = out.get('data') or {}
-    out['has_new'] = bool(d.get('version')) and d.get('version') != VERSION
+    out['has_new'] = bool(d.get('version')) and ver_newer(d.get('version'), VERSION)
     return out
 
 
@@ -3306,8 +3499,11 @@ def cmd_update(apply=False):
     print('当前版本 %s，仓库最新 %s（%s）' % (VERSION, new or '?', rel.get('via') or ''))
     if j.get('notes'):
         print('更新说明：' + str(j['notes'])[:500])
-    if not new or new == VERSION:
-        print('已是最新。')
+    if not new or not ver_newer(new, VERSION):
+        if new and new != VERSION:
+            print('本机 %s 不比仓库 %s 旧，不做降级。' % (VERSION, new))
+        else:
+            print('已是最新。')
         return True
     if not apply:
         print('有新版：运行 aiproxy.py update 应用，或在控制台「设置」里点「更新程序」。')
@@ -3354,8 +3550,7 @@ def cmd_update(apply=False):
             shutil.copy2(os.path.join(cand, f), os.path.join(ROOT, f))
     for d in UPDATE_DIRS:
         if os.path.exists(os.path.join(cand, d)):
-            shutil.rmtree(os.path.join(ROOT, d), ignore_errors=True)
-            shutil.copytree(os.path.join(cand, d), os.path.join(ROOT, d))
+            _merge_tree(os.path.join(cand, d), os.path.join(ROOT, d))
     # 语法自检：新版编译不过就把旧版放回去
     out = subprocess.run([sys.executable, '-m', 'py_compile', os.path.join(ROOT, 'aiproxy.py')],
                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
@@ -3371,6 +3566,18 @@ def cmd_update(apply=False):
         return False
     shutil.rmtree(tmp, ignore_errors=True)
     print('已更新到 %s。重启控制台后生效（aiproxy.py gui）。' % new)
+    # 更新完顺手刷一次订阅：新版可能改过源列表 / 解析逻辑，趁这次一并拉新并热重载
+    try:
+        print('程序更新完成，接着刷新订阅...')
+        if cmd_sub_update():
+            print('订阅已刷新')
+            if is_running():
+                cmd_reload()
+                print('配置已热重载')
+        else:
+            print('订阅刷新失败（不影响程序更新，可稍后手动刷新）')
+    except Exception as _e:
+        print('订阅刷新异常（已忽略）：%s' % _e)
     return True
 
 
@@ -3386,15 +3593,20 @@ def cmd_pack():
         for f in files:
             z.write(os.path.join(ROOT, f), 'aiproxy/' + f)
         for d in dirs:
-            for base, _, fs in os.walk(os.path.join(ROOT, d)):
+            for base, ds, fs in os.walk(os.path.join(ROOT, d)):
+                # 跳过 WebView2 用户数据目录与 Python 缓存：前者是运行期缓存（几十 MB，且含本机状态），
+                # 后者是编译产物，都不该进发行包
+                ds[:] = [x for x in ds if not x.endswith('.WebView2') and x != '__pycache__']
                 for f in fs:
+                    if f.endswith('.pyc'):
+                        continue
                     p = os.path.join(base, f)
                     z.write(p, 'aiproxy/' + os.path.relpath(p, ROOT).replace('\\', '/'))
     data = open(zp, 'rb').read()
     info = {
         'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'notes': '双组分流（AI 组 / 外网组）、内置外网域名表、规则开关、程序自更新、窗口尺寸可调；系统代理排除列表补国内模型平台直连；订阅更新直连优先避免 CDN 缓存旧版，默认源按 URL 去重；修 Claude Cloudflare 403 挑战被误判为节点不可用；修命令行优选与 GUI 并存时旧内存状态覆盖磁盘新状态、控制台节点/验证结果显示陈旧；关闭不必要的 geo 库自动更新以消除启动噪音；新增 Simular/box（simular.ai）与 Sai API（sai.work）走 AI 组；国内模型直连清单扩充至通义千问/混元/元宝/文心/可灵/Kimi；补齐 geosite 数据消除内核启动 GEO 报错噪音；更新清单优先经代理取最新 raw，避免 CDN 缓存旧版误报降级；首启自动补齐 geosite 数据（失败忽略，不阻塞启动）；修内核自愈守护连败计数失效（改为同步直调启动、按真实结果累计连败，5 连败退避 5 分钟，避让进行中的长操作，空固定节点不再写坏 bad 表）；国内直连补文心 wenxin.baidu.com、百炼 bailian.aliyun.com、即梦/剪映 jianying.com；海外补 Agents Anywhere（agents-anywhere.com）与 Magpie 官网 usemagpie.ai 走 AI 组；系统代理排除列表补 baidu.com、jianying.com；坏节点黑名单加 30 分钟 TTL 自动释放，临时失败不再被永久拉黑；清理内置通用表重复的 spotify/pixiv 规则条目；新增 Gemini 专用测速组 AI-Google-AUTO（按 gemini.google.com 实测延迟选节点，修复 Gemini 偶发连不上），看门狗轻探测补测 Gemini，智能优选同步锁定 AI-Google 组；默认订阅名改为 GitHub精选 / 本地台湾节点；默认验证目标按常用顺序 Muse → Google → GitHub 排列',
+        'notes': 'V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
     }
     lj = os.path.join(dist, 'latest.json')
     with open(lj, 'w', encoding='utf-8') as f:
@@ -3428,6 +3640,16 @@ class _QuietServer(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+# 2026-12-18：改动类接口留一行访问日志。此前的「系统代理自己关了」只能靠排除法推：
+# 托盘退出会连带停内核、stop 会多打「内核已停止」，两条都不符，最后才落到界面开关。
+# 现在凡是会改状态、影响代理的 POST 都记一行，事后直接看是谁触发的。
+API_AUDIT_PATHS = {
+    '/api/sysproxy', '/api/window', '/api/start', '/api/stop', '/api/restart',
+    '/api/restart-console', '/api/settings', '/api/mode', '/api/quit', '/api/pack',
+    '/api/select', '/api/pin', '/api/subtoggle', '/api/update', '/api/reload',
+}
+
+
 class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     server_version = 'aiproxy'
 
@@ -3450,8 +3672,42 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def _text(self, s, ctype='text/plain; charset=utf-8', code=200):
         self._send(s.encode('utf-8'), ctype, code)
 
+    MAX_BODY = 8 * 1024 * 1024     # 控制台接口只收小 JSON；大 Content-Length 直接拒，别把内存读爆
+
+    def _guard(self):
+        """只接受本机页面调 /api/*：Host 必须是回环地址，带 Origin 的请求必须同源。
+        拦两类：DNS rebinding（域名解析到 127.0.0.1 时 Host 是攻击者域名）与本机其它进程/网页跨域乱调
+        （POST 用 text/plain 属 CORS 简单请求，不需要预检，浏览器里任意页面都能发出来）。"""
+        host = (self.headers.get('Host') or '').strip().lower()
+        if host.startswith('['):
+            host = host[:host.find(']') + 1] if ']' in host else host
+        else:
+            host = host.split(':')[0]
+        if host not in ('127.0.0.1', 'localhost', '[::1]'):
+            self._json({'error': 'bad host'}, 403)
+            return False
+        # Origin 只校验主机名是否回环，不锁端口：改完 web_port 后页面还挂在旧端口上，
+        # 锁端口会把主人自己页面的 POST 全挡成 403，等重启才恢复。
+        org = (self.headers.get('Origin') or '').strip().lower()
+        if org:
+            try:
+                oh = (urllib.parse.urlparse(org).hostname or '')
+            except Exception:
+                oh = ''
+            if oh not in ('127.0.0.1', 'localhost', '::1'):
+                self._json({'error': 'bad origin'}, 403)
+                return False
+        return True
+
     def _body(self):
-        n = int(self.headers.get('Content-Length') or 0)
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except Exception:
+            n = 0
+        if n < 0 or n > self.MAX_BODY:
+            self._json({'error': 'body too large'}, 413)
+            self.close_connection = True
+            return None
         raw = self.rfile.read(n) if n else b''
         try:
             return json.loads(raw.decode('utf-8')) if raw else {}
@@ -3485,6 +3741,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         p, qs = u.path, urllib.parse.parse_qs(u.query)
+        if p.startswith('/api/') and not self._guard():
+            return
         if p in STATIC:
             fn, ctype = STATIC[p]
             fp = os.path.join(WEB, fn)
@@ -3614,16 +3872,31 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
+        if not self._guard():
+            return
         if u.path == '/api/connections':
             cid = (qs.get('id') or [''])[0]
             r = api('DELETE', '/connections' + ('/' + q(cid) if cid else ''), timeout=10)
             self._json({'ok': not r.get('error'), 'r': r})
+            status_invalidate()
         else:
             self._json({'error': 'not found'}, 404)
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
+        if not self._guard():
+            return
         b = self._body()
+        if b is None:
+            return
+        try:
+            if p in API_AUDIT_PATHS:
+                brief = ''
+                if isinstance(b, dict) and b:
+                    brief = ' ' + ' '.join('%s=%s' % (k, b[k]) for k in list(b)[:4])
+                print('[api] %s %s%s ← %s' % (time.strftime('%H:%M:%S'), p, brief, self.client_address[0]))
+        except Exception:
+            pass
         try:
             if p == '/api/activate':
                 _LAST_ACTIVATE[0] = time.time()
@@ -3866,13 +4139,15 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         c['tun_stack'] = b['tun_stack']
                         if c.get('tun_enabled'):
                             changed.append('tun_stack')
-                # DNS 配置
+                # DNS 配置（支持纯 IP / [IPv6] / DoH https://… / DoT tls://… / quic:// / dhcp://；
+                #  2026-12-18 修：原正则只认纯 IP 与方括号 IPv6，填 DoH 地址会被静默丢光；
+                #  另修「清空自定义 DNS 不触发变更」——nn 为空时同样记入 changed，才能写盘+重启生效）
                 if 'dns_nameserver' in b and isinstance(b['dns_nameserver'], list):
-                    nn = [str(x) for x in b['dns_nameserver'] if x and re.match(r'^(\d+\.){3}\d+$|^\[.+\]$', str(x))]
+                    nn = [str(x) for x in b['dns_nameserver']
+                          if x and re.match(r'^(\d+\.){3}\d+$|^\[.+\]$|^(https?|tls|quic|h3|dhcp)://\S+$', str(x).strip(), re.I)]
                     if nn != list(c.get('dns_nameserver') or []):
                         c['dns_nameserver'] = nn
-                        if nn:
-                            changed.append('dns_nameserver')
+                        changed.append('dns_nameserver')
                 if 'dns_fake_ip' in b and isinstance(b['dns_fake_ip'], bool):
                     if c.get('dns_fake_ip') != b['dns_fake_ip']:
                         c['dns_fake_ip'] = b['dns_fake_ip']
@@ -4024,13 +4299,18 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 self._json({'error': 'not found'}, 404)
         except Exception as e:
             self._json({'ok': False, 'error': str(e)})
+        finally:
+            status_invalidate()     # 任何变更动作后让 /api/status 的短缓存立刻失效，页面下一次轮询看到新状态
 
 
 # ---------------------------------------------------------------- 内嵌窗口缓存清理
-# 控制台窗口是 Edge --app + 独立 profile（run/edge-profile）。Edge 会在这里囤组件缓存
-# （component_crx_cache / ProvenanceData 等，实测 439MB 且只增不减）。这里只清缓存类目录，
-# 保留 Default 与 Local State（localStorage 里的界面偏好、窗口设置）。
+# 控制台窗口历史上是 Edge --app + 独立 profile（run/edge-profile）；2026-12-18 起默认走自带
+# WebView2 宿主，profile 在 run/ui-profile。这两个目录都会囤组件缓存（component_crx_cache /
+# ProvenanceData 等，实测 439MB 且只增不减）。这里只清缓存类目录，保留 Default 与 Local State
+# （localStorage 里的界面偏好、窗口设置）。
 EDGE_PROFILE = os.path.join(RUN, 'edge-profile')
+UI_PROFILE = os.path.join(RUN, 'ui-profile')
+UI_PROFILES = (UI_PROFILE, EDGE_PROFILE)
 _EDGE_ROOT_KEEP = {'Default', 'Local State'}          # profile 根目录下要保留的项
 _EDGE_DEFAULT_KEEP = ('Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
                       'GraphiteDawnCache', 'GrShaderCache', 'ShaderCache', 'Service Worker',
@@ -4049,11 +4329,12 @@ def _dir_size(path):
 
 
 def clean_edge_cache():
-    """清理内嵌 Edge 窗口的缓存（只删缓存类目录，不碰 Default 的偏好/本地存储）。
-    返回 (释放字节, 清理前大小)。Edge 正在运行时会锁住部分文件，删不掉的自动跳过，下次再清。"""
-    if not os.path.isdir(EDGE_PROFILE):
+    """清理内嵌窗口（WebView2 宿主 / Edge --app）的缓存，只删缓存类目录，不碰 Default 的偏好与本地存储。
+    返回 (释放字节, 清理前大小)。窗口正在运行时部分文件被锁，删不掉的自动跳过，下次再清。"""
+    dirs = [d for d in UI_PROFILES if os.path.isdir(d)]
+    if not dirs:
         return 0, 0
-    before = _dir_size(EDGE_PROFILE)
+    before = sum(_dir_size(d) for d in dirs)
 
     def _rm(p):
         try:
@@ -4064,16 +4345,17 @@ def clean_edge_cache():
         except Exception:
             pass
 
-    try:
-        for name in os.listdir(EDGE_PROFILE):
-            if name not in _EDGE_ROOT_KEEP:
-                _rm(os.path.join(EDGE_PROFILE, name))
-    except Exception:
-        pass
-    dflt = os.path.join(EDGE_PROFILE, 'Default')
-    for name in _EDGE_DEFAULT_KEEP:
-        _rm(os.path.join(dflt, name))
-    after = _dir_size(EDGE_PROFILE)
+    for root_dir in dirs:
+        try:
+            for name in os.listdir(root_dir):
+                if name not in _EDGE_ROOT_KEEP:
+                    _rm(os.path.join(root_dir, name))
+        except Exception:
+            pass
+        dflt = os.path.join(root_dir, 'Default')
+        for name in _EDGE_DEFAULT_KEEP:
+            _rm(os.path.join(dflt, name))
+    after = sum(_dir_size(d) for d in dirs)
     return max(0, before - after), before
 
 
@@ -4120,13 +4402,53 @@ def _quiet_edge_profile(user_data):
 
 
 def open_app_window(url):
-    """用 Edge --app + 独立 user-data-dir 开控制台窗口（WebView2 内核，和 Clash Verge 一样没有地址栏）。
+    """开控制台窗口：优先自带 WebView2 宿主（进程名/图标都是 aiproxy），
+    宿主不可用再退回 Edge --app + 独立 user-data-dir（WebView2 内核，无地址栏）。
     2026-12-15 加固：独立 --user-data-dir 使 Edge 起独立实例、窗口归自己进程持有——
     旧行为不带 user-data-dir 时 --app 被转发给日常 Edge 主实例（--single-argument 转发），
     窗口被主人浏览器持有、标题撞车冒充控制台（2026-12-15 实踩）；没有 Edge 就默认浏览器。"""
     import webbrowser
     cands = []
     size = str(cfg().get('window_size') or '1291,747')
+    # ---- 首选：自带宿主 ----
+    if ui_host_ready():
+        try:
+            w_s, h_s = (size.split(',') + ['747'])[:2]
+            wx, wy = 159, 297
+            try:
+                pos = str(cfg().get('window_pos') or '159,297').split(',')
+                wx, wy = int(pos[0]), int(pos[1])
+            except Exception:
+                pass
+            profile = os.path.join(RUN, 'ui-profile')
+            os.makedirs(profile, exist_ok=True)
+            henv = os.environ.copy()
+            henv['WEBVIEW2_USER_DATA_FOLDER'] = profile
+            p = subprocess.Popen([UI_HOST, url, str(int(float(w_s))), str(int(float(h_s))), str(wx), str(wy)],
+                                 cwd=os.path.dirname(UI_HOST), env=henv,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                 creationflags=0x00000008 | 0x00000200)  # DETACHED | CREATE_NEW_PROCESS_GROUP
+            wport = cfg().get('web_port') or 0
+
+            def _grab_host(host_pid=p.pid):
+                # 宿主自己持有窗口（不像 Edge --app 会转发），但 WebView2 初始化要 1-2 秒才出窗
+                for _ in range(40):
+                    time.sleep(0.25)
+                    wins = console_windows()
+                    if wins:
+                        hwnd, wpid = wins[0]
+                        for h2, _p2 in wins[1:]:
+                            try:
+                                ctypes.windll.user32.PostMessageW(h2, 0x0010, 0, 0)
+                            except Exception:
+                                pass
+                        pidfile_write(EDGE_PID_PATH, wpid, kind='host', port=wport)
+                        return
+                pidfile_write(EDGE_PID_PATH, host_pid, kind='host', port=wport)
+            threading.Thread(target=_grab_host, daemon=True).start()
+            return UI_HOST
+        except Exception:
+            pass  # 宿主起不来就走下面的 Edge 老路
     for env in ('ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA'):
         base = os.environ.get(env)
         if base:
@@ -4496,9 +4818,12 @@ def activate_edge_window():
     wins = console_windows(include_hidden=True)
     if wins:
         hwnd, _wpid = wins[0]
-        if _wpid and _exe_name(_wpid).startswith('msedge'):
+        _wnm = _exe_name(_wpid)
+        if _wpid and (is_ui_host(_wnm) or _wnm.startswith('msedge')):
             for h2, _p2 in wins[1:]:
                 try:
+                    if not ctypes.windll.user32.IsWindowVisible(h2):
+                        continue                                        # 只收可见的重复窗口
                     ctypes.windll.user32.PostMessageW(h2, 0x0010, 0, 0)   # WM_CLOSE：关掉多余窗口
                 except Exception:
                     pass
@@ -4552,7 +4877,21 @@ def restart_console(delay=2):
     """重启控制台进程（自更新后用）：先安排一个延时拉起新进程的任务，再退出当前进程；内核与代理端口不受影响。
     2026-12-16 修：宿主的 Job 不允许 CREATE_BREAKAWAY_FROM_JOB（实测 PermissionError/拒绝访问），直接 Popen 的
     延时 PowerShell 会随本进程一起被收走 → 控制台自重启后起不来（实测 gui=0、7899 不再监听）。
-    改走 WMI Win32_Process.Create：新进程挂在 WmiPrvSE 下，天然不在本进程的 Job 里；WMI 不可用时退回原 Popen。"""
+    改走 WMI Win32_Process.Create：新进程挂在 WmiPrvSE 下，天然不在本进程的 Job 里；WMI 不可用时退回原 Popen。
+    2026-12-18：窗口改由 aiproxy.exe 宿主承载，重启前必须先给宿主发 WM_CLOSE ——
+    否则新宿主起来看到旧窗口还活着就直接退出，页面留在已死的后端上一直转圈。"""
+    try:
+        rec_e = pidfile_read(EDGE_PID_PATH) or {}
+        wpid_e = int(rec_e.get('pid') or 0)
+        if wpid_e:
+            for hwnd, wpid in console_windows(include_hidden=True):
+                if wpid != wpid_e:
+                    continue
+                ctypes.windll.user32.ShowWindow(hwnd, 5)   # 隐藏到托盘的先显示，否则收不到关窗
+                ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+    except Exception:
+        pass
+    time.sleep(0.4)
     cmdl = os.path.join(ROOT, 'aiproxy.cmd')
     if os.path.exists(cmdl):
         target, args = 'cmd', '/c "%s"' % cmdl
@@ -4739,7 +5078,7 @@ def _tray_quit():
         rec = pidfile_read(EDGE_PID_PATH) or {}
         wpid = int(rec.get('pid') or 0)
         if wpid:
-            kill_proc(wpid)
+            kill_proc(wpid, tree=False)   # 树杀会连带后端，这里只收窗口本体
     except Exception:
         pass
     # 2. 停内核
@@ -4803,7 +5142,27 @@ def _console_exit(quit_all=False):
         rec_e = pidfile_read(EDGE_PID_PATH) or {}
         wpid_e = int(rec_e.get('pid') or 0)
         if wpid_e:
-            kill_proc(wpid_e)
+            # 2026-12-18：窗口现在由 aiproxy.exe 宿主用 WebView2 承载。先温和 WM_CLOSE 让它自己收尾
+            # （WebView2 释放 profile 锁、写回窗口位置），1.2s 还没退的再硬杀，免得留下 .lock 残留。
+            closed = False
+            for hwnd, wpid in console_windows(include_hidden=True):
+                if wpid != wpid_e:
+                    continue
+                try:
+                    ctypes.windll.user32.ShowWindow(hwnd, 5)   # 隐藏到托盘的先显示出来，否则关窗消息可能被忽略
+                    ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                    closed = True
+                except Exception:
+                    pass
+            if closed:
+                for _ in range(12):
+                    if not pid_alive(wpid_e):
+                        break
+                    time.sleep(0.1)
+            if pid_alive(wpid_e):
+                # tree=False：宿主是后端（aiproxy-core.exe）的父进程，树杀会把后端一起端掉，
+                # 后端自己会在窗口消失后按守护退出（内核继续跑），不需要连带。
+                kill_proc(wpid_e, tree=False)
     except Exception:
         pass
     try:
@@ -4819,24 +5178,50 @@ def _console_exit(quit_all=False):
 
 
 def _window_watchdog(grace=3, step=1):
-    """窗口守护：控制台窗口曾经出现过、之后又消失（用户关掉窗口）就退出本进程。
-    按界面提示，退出时不停内核，代理继续工作。grace 只在「窗口出现过」后才开始计数，
-    所以 3s 足够区分「关窗后立刻再开」与「真关了」，不会误杀首次启动还没出窗的进程；
-    grace 之后仍双击启动器也能复用内核重新开窗（实测 ~1.9s 出窗）。
-    include_hidden=True：窗口被「最小化到托盘」隐藏时仍算存在，不会误判成关窗而退出控制台。"""
+    """窗口守护：界面没了就退出本进程（内核与系统代理继续运行）。
+    2026-12-18 修复「控制台自己关了、系统代理跟着断」：
+    新形态下窗口由宿主 aiproxy.exe 承载，宿主 pid 经环境变量 AIPROXY_HOST_PID 带进来。
+    原来只靠「按标题枚举窗口」判断关窗，WebView2 初始化期标题未就绪、或建 1×1 辅助窗口时
+    会连续认不到；3 秒后不但判成关窗，还用 tree=True 把宿主整棵进程树杀掉 —— 宿主是后端父进程，
+    结果连自己一起被杀，用户看到的是「窗口一闪就没、系统代理也关」。
+    现在主判据改成「宿主进程是否存活」：宿主活着 = 界面在（含最小化到托盘的隐藏态），
+    宿主退出才是真关窗。没有宿主 pid 的老形态（python aiproxy.py gui 直跑）仍走窗口枚举。"""
     seen = False
     gone = 0
     need = max(1, int(grace / step))
+    host_pid = 0
+    try:
+        hp = (os.environ.get('AIPROXY_HOST_PID') or '').strip()
+        host_pid = int(hp) if hp.isdigit() and int(hp) > 1 else 0
+    except Exception:
+        host_pid = 0
+
+    def _host_alive(pid):
+        try:
+            if pid == os.getpid() or not proc_alive(pid):
+                return False
+            nm = (_exe_name(pid) or '').lower()
+            # 读不到进程名时保守当成活着，宁愿不退出也不要误杀
+            return (not nm) or is_ui_host(nm) or nm.startswith('aiproxy')
+        except Exception:
+            return True
+
     while True:
         time.sleep(step)
-        try:
-            hwnd, _wpid = find_console_window(include_hidden=True)
-        except Exception:
-            continue
-        if hwnd:
-            seen = True
-            gone = 0
-            continue
+        if host_pid:
+            if _host_alive(host_pid):
+                seen = True
+                gone = 0
+                continue
+        else:
+            try:
+                hwnd, _wpid = find_console_window(include_hidden=True)
+            except Exception:
+                continue
+            if hwnd:
+                seen = True
+                gone = 0
+                continue
         if not seen:
             continue
         # 刚收到激活请求（关窗后立刻双击启动器）：给开窗留足时间，不累计消失次数
@@ -4847,11 +5232,11 @@ def _window_watchdog(grace=3, step=1):
         if gone < need:
             continue
         try:
-            # 正常关窗时 Edge 已退（pid 已死，kill_proc 无操作）；若是激活交接时仍活着的窗口，清掉避免孤儿窗口
+            # 只清记录，绝不树杀：宿主已退时无需杀；pid 可能被复用，tree 杀父进程会连带杀掉自己
             rec_e = pidfile_read(EDGE_PID_PATH) or {}
             wpid_e = int(rec_e.get('pid') or 0)
-            if wpid_e:
-                kill_proc(wpid_e)
+            if wpid_e and wpid_e != host_pid and wpid_e != os.getpid():
+                kill_proc(wpid_e, tree=False)
         except Exception:
             pass
         try:
@@ -4916,11 +5301,12 @@ def _gui_log_setup():
 
 
 def _relaunch_windowless():
-    """控制台 python 跑 gui 会留黑窗；用 runtime 的 pythonw.exe 重启自己到无窗口模式。"""
-    if os.path.normcase(os.path.basename(sys.executable)) in ('pythonw.exe', 'aiproxy.exe'):
+    """控制台 python 跑 gui 会留黑窗；用 runtime 里的无窗口解释器重启自己。
+    2026-12-18：后端解释器改名 aiproxy-core.exe（GUI 子系统，本身无控制台），它和 pythonw 都直接放行。"""
+    if os.path.normcase(os.path.basename(sys.executable)) in ('pythonw.exe', 'aiproxy.exe', 'aiproxy-core.exe'):
         return False
     exe = ''
-    for _name in ('aiproxy.exe', 'pythonw.exe'):
+    for _name in ('aiproxy-core.exe', 'pythonw.exe'):
         _cand = os.path.join(ROOT, 'runtime', _name)
         if os.path.isfile(_cand):
             exe = _cand
@@ -5051,6 +5437,14 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
             print('清理内嵌浏览器缓存失败（忽略）：%s' % e)
     # 记录当前控制台进程（pid+进程名+端口三重确认），供下次启动判断实例是否真在跑
     pidfile_write(GUI_PID_PATH, os.getpid(), kind='gui', port=c['web_port'])
+    # 2026-12-18：新形态下窗口由 aiproxy.exe 宿主先起来、再由它拉起本后端，宿主的 pid 用环境变量带进来，
+    # 这里补写 edge.pid，托盘恢复/退出清理/激活判据才认得出这个窗口。
+    _host_pid = (os.environ.get('AIPROXY_HOST_PID') or '').strip()
+    if _host_pid.isdigit():
+        try:
+            pidfile_write(EDGE_PID_PATH, int(_host_pid), kind='host', port=c['web_port'])
+        except Exception:
+            pass
     srv = _QuietServer(('127.0.0.1', c['web_port']), ConsoleHandler)
     srv.daemon_threads = True
     url = 'http://127.0.0.1:%d/' % c['web_port']
