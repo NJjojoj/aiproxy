@@ -1848,8 +1848,8 @@ def cmd_sub_add(url, name=None):
     if not name:
         name = os.path.splitext(os.path.basename(urllib.parse.urlparse(url).path))[0] or 'sub%d' % (len(c['subs']) + 1)
         name = re.sub(r'[^\w\-]+', '_', name)[:40]
-    if not re.match(r'^[A-Za-z0-9._-]{1,64}$', name):
-        print('订阅名非法（只允许字母数字 . _ -，最长 64）：', name)
+    if not re.match(r'^[^\s/\\:*?"<>|]{1,64}$', name):
+        print('订阅名非法（含空白或路径/Windows 非法字符）：', name)
         return False
     if url.startswith('file:') or not re.match(r'^https?://', url):
         p = url[5:] if url.startswith('file:') else url
@@ -1887,7 +1887,7 @@ def cmd_sub_update(only=None):
     for s in c['subs']:
         if only and s['name'] not in only:
             continue
-        if not re.match(r'^[A-Za-z0-9._-]{1,64}$', s['name']):
+        if not re.match(r'^[^\s/\\:*?"<>|]{1,64}$', s['name']):
             print('  ✗ %-20s 订阅名非法，跳过' % s['name'])
             continue
         if not s.get('enabled', True):
@@ -1981,7 +1981,7 @@ def cmd_sub_list():
 
 def cmd_sub_rm(name):
     c = cfg()
-    if not re.match(r'^[A-Za-z0-9._-]{1,64}$', name):
+    if not re.match(r'^[^\s/\\:*?"<>|]{1,64}$', name):
         print('订阅名非法，不移除：', name)
         return False
     c['subs'] = [s for s in c['subs'] if s['name'] != name]
@@ -2439,16 +2439,18 @@ def sub_node_names():
                         s = ln.strip()
                         if not s or s.startswith('#'):
                             continue
-                        if not ln[:1].isspace():
-                            section = s.split(':', 1)[0].strip() if ':' in s else None
+                        if not ln[:1].isspace() and not s.startswith('-'):
+                            section = s.split(':', 1)[0].strip().strip('\'"') if ':' in s else None
                             continue
                         if section != 'proxies':
                             continue
-                        if s.startswith('- name:'):
-                            v = s[7:].strip().strip('\'"')
-                        elif s.startswith('name:'):
-                            v = s[5:].strip().strip('\'"')
-                        else:
+                        t = s.lstrip('- ').strip()
+                        v = None
+                        for key in ('name:', "'name':", '"name":'):
+                            if t.startswith(key):
+                                v = t[len(key):].strip().strip('\'"')
+                                break
+                        if v is None:
                             continue
                         if v:
                             out.add(v)
@@ -2467,8 +2469,8 @@ def build_core_config():
     for s in c['subs']:
         if not s.get('enabled', True):
             continue
-        if not re.match(r'^[A-Za-z0-9._-]{1,64}$', s['name']):
-            print('[config] 订阅名非法（只允许字母数字 . _ -）：%r，已跳过' % s['name'])
+        if not re.match(r'^[^\s/\\:*?"<>|]{1,64}$', s['name']):
+            print('[config] 订阅名非法（含空白或路径/Windows 非法字符）：%r，已跳过' % s['name'])
             continue
         p = os.path.join(SUBS, s['name'] + '.yaml')
         if not os.path.exists(p):
