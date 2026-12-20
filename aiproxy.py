@@ -2504,7 +2504,7 @@ def build_core_config():
             **({'exclude-filter': region} if region else {}),
         })
     groups = [
-        {'name': GROUP, 'type': 'select', 'proxies': custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO, GROUP_G_FB, GROUP_G, 'DIRECT'], 'use': names, **ai_extra},
+        {'name': GROUP, 'type': 'select', 'proxies': custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO, GROUP_G_FB, GROUP_G, 'DIRECT'] + [g['name'] for g in pool_groups], 'use': names, **ai_extra},
         {'name': GROUP_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
          'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True, **ai_extra},
