@@ -7,7 +7,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
   1. 只给 AI / 开发者相关域名走代理，其余流量一律 DIRECT（规则末尾 MATCH,DIRECT）。
   2. 只监听 127.0.0.1:7898（HTTP+SOCKS5 混合端口），不设系统代理、不改 DNS、不开 TUN。
   3. 零第三方依赖：配置以 JSON 发出（mihomo 的 YAML 解析器接受 JSON），节点信息走 REST API。
-  4. 自动优选：延迟测速 → 真实端点（Gemini/OpenAI/Anthropic/GitHub）验证 → 固定到可用节点。
+  4. 自动优选：延迟测速 → 真实端点（Muse/OpenAI/Anthropic/GitHub）验证 → 固定到可用节点。
 
 用法
   python aiproxy.py setup            # 下载/校验内核，初始化
@@ -26,6 +26,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
 """
 import os, sys, json, time, re, io, base64, secrets, shutil, subprocess, threading, socket
 import urllib.request, urllib.parse, urllib.error, http.server, hashlib, zipfile, ctypes
+import platform
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -74,8 +75,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.3'
-VERSION_LABEL = 'V1.1.3 正式版'
+VERSION = '1.1.5'
+VERSION_LABEL = 'V1.1.5 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -83,7 +84,7 @@ VERSION_LABEL = 'V1.1.3 正式版'
 #   Muse(meta)  —— muse.ai 只在 49 个国家/地区 + 香港上架，中国大陆不在名单，登录要做「Continue with Meta」地区校验
 #   OpenAI      —— chatgpt.com 支持名单不含中国大陆 / 香港 / 澳门；oaistatic、oaiusercontent 是它的登录与头像 CDN
 #   Anthropic   —— Supported Regions 名单 185 个地区，不含中国大陆 / 香港 / 澳门；2026-04 起登录还要 Persona 实名
-#   Google      —— gemini.google.com 网页版港澳可用、中国大陆仅 Workspace；AI Studio 与 Gemini API 连港澳都没开
+#   Google      —— 只保证 Gemini / AI Studio 网页能打开（走 AI 组），不再做 Gemini 单独可用性判定
 # 故意没放：Perplexity（无官方国家名单，403 是 Cloudflare 挑战，假 IP 治不了）、
 #   Grok/x.ai（xAI 未公布国家名单，按 IP 可用性算，要用再自行加）、Copilot（中国大陆排除但港澳可用）
 # 追加格式：'+.example.com' 表示含全部子域（内核按 domain-suffix 匹配）。
@@ -98,10 +99,8 @@ GROUP_FB = 'FALLBACK'
 GROUP_G = 'PROXY'              # 外网通用组（Google 搜索 / YouTube / GitHub / X / Reddit / Telegram …）
 GROUP_G_AUTO = 'PROXY-AUTO'
 GROUP_G_FB = 'PROXY-FALLBACK'
-GROUP_AI_GOOGLE = 'AI-Google'  # Google / Gemini 专用组：默认跟最快节点，也可单独锁一个国家/地区（可改，不满意随时换）
-GROUP_AI_GOOGLE_AUTO = 'AI-Google-AUTO'  # Gemini 专用测速组：健康检查直接打 gemini.google.com，只选真正能通 Gemini 的节点
 # 地区池：节点名里出现该地区标识就归入 AI-<CODE> 组（只对订阅里真实存在的地区建组，避免空组）
-# 用途：① Google/Gemini 单独锁地区 ② 其余 AI 想换国家时手动挑
+# 用途：AI 想换国家时手动挑（地区池随订阅实况动态建组）
 AI_POOLS = [
     ('JP', '日本', r'\bJP\b|Japan|日本|🇯🇵|Tokyo|Osaka'),
     ('SG', '新加坡', r'\bSG\b|Singapore|新加坡|🇸🇬'),
@@ -126,8 +125,6 @@ AI_POOLS = [
     ('LT', '立陶宛', r'\bLT\b|Lithuania|立陶宛|🇱🇹|Vilnius'),
     ('RU', '俄罗斯', r'\bRU\b|Russia|俄罗斯|🇷🇺|Moscow'),
 ]
-# Google/Gemini 能正常用的出口地区（香港/澳门/俄罗斯会被 Google 判 unsupported）
-GOOGLE_OK_CODES = {'JP', 'SG', 'TW', 'KR', 'US', 'CA', 'IT', 'DE', 'GB', 'FR', 'NL', 'CH', 'SE', 'FI', 'AU', 'ES', 'PL', 'AT', 'BG', 'LT'}
 # 国内必直连（默认 MATCH,DIRECT 已兜底，这里再显式钉一遍关键站，防任何上游规则误命中）
 CN_DIRECT_DOMAINS = [
     'cn', 'baidu.com', 'bdstatic.com', 'qq.com', 'gtimg.cn', 'qpic.cn', 'qlogo.cn', 'weixin.qq.com',
@@ -158,13 +155,11 @@ SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
 #   Pawdroid    8.7KB / 20 条（base64 分享链接，程序自动转 yaml）
 #   freefq      6.7KB / 15 条（base64 分享链接）
 # 公共免费源的公共风险：出口不可控、可能记录流量，只用来查资料/过流量，不要在上面登录重要账号。
+# 2026-12-20 订阅源收口：只保留自家聚合源（clash-sub 已汇总 17 个上游）+ 本地台湾节点。
+# 不再把 ermaozi / free18 / rip 等上游单独挂进程序：它们已被 clash-sub 聚合，重复挂会重复测速、放大节点池。
 REPO_SUBS = [
     {'name': 'GitHub精选', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
-    {'name': 'ermaozi 聚合', 'url': 'https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml', 'enabled': True},
-    {'name': 'Anaers 大池', 'url': 'https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml', 'enabled': False},
-    {'name': 'rip 免费池', 'url': 'https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash', 'enabled': False},
-    {'name': 'Pawdroid 免费', 'url': 'https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub', 'enabled': False},
-    {'name': 'freefq 免费', 'url': 'https://raw.githubusercontent.com/freefq/free/master/v2', 'enabled': False},
+    {'name': '本地台湾节点', 'url': 'file:tw_nodes.yaml', 'enabled': True},
 ]
 # 节点名含这些地区码就不进 AI 池（Google/OpenAI/Anthropic 对香港出口返回 400 User location is not supported）
 REGION_PAT = {
@@ -176,6 +171,8 @@ DEFAULTS = {
     'port': 7898, 'api_port': 9099, 'web_port': 7899,
     'secret': '', 'core_sha256': '', 'core_version': CORE_VERSION,
     'test_url': 'https://www.gstatic.com/generate_204',
+    'test_timeout': 5000,      # 延迟测速超时（毫秒）：为 0/缺省时用此值；组件给显式 timeout 时以参数为准
+    'speed_url': 'https://dl.google.com/android/repository/repository2-3.xml',   # 下载测速目标（可换任意可下载 URL）
     'subs': [dict(s) for s in REPO_SUBS],   # [{'name':..., 'url': 'file:...' | 'https://...', 'enabled': true, 'userinfo': {upload,download,total,expire}}]
     'exclude_types': ['http', 'socks5'],
     'exclude_regions': ['HK'],
@@ -198,14 +195,11 @@ DEFAULTS = {
 }
 
 VERIFY = [
-    # 默认顺序按主人常用优先级：Muse → Google（Gemini / AI Studio）→ GitHub → 其余
+    # 默认顺序按主人常用优先级：Muse → GitHub → 其余
     ('Muse AI', 'https://muse.ai/'),
-    ('Gemini API', 'https://generativelanguage.googleapis.com/v1beta/models'),
-    ('Gemini 网页', 'https://gemini.google.com/'),
     ('GitHub', 'https://github.com/'),
     ('ChatGPT 网页', 'https://chatgpt.com/'),
     ('Claude 网页', 'https://claude.ai/'),
-    ('AI Studio', 'https://aistudio.google.com/'),
     ('Google 204', 'https://www.gstatic.com/generate_204'),
 ]
 VERIFY_CORE = [0, 1, 2]  # 已废弃：core 项改由 config.verify_ai 的 core 标志动态决定（core_indices('ai')），保留仅供旧脚本引用
@@ -222,9 +216,6 @@ CHECK_CN = [
 ]
 CHECK_AI = [
     # (名称, URL, 国内直连预期)  block=国内直连打不开  open=国内本来就能开
-    ('Gemini 网页', 'https://gemini.google.com/', 'block'),
-    ('Google AI Studio', 'https://aistudio.google.com/', 'block'),
-    ('NotebookLM', 'https://notebooklm.google.com/', 'block'),
     ('Google 搜索', 'https://www.google.com/search?q=hello', 'block'),
     ('YouTube', 'https://www.youtube.com/', 'block'),
     ('OpenAI API', 'https://api.openai.com/v1/models', 'block'),
@@ -322,6 +313,14 @@ GLOBAL_VERIFY = [
 ]
 GLOBAL_CORE = [0, 1, 2, 3]   # 已废弃：core 项改由 config.verify_global 的 core 标志动态决定（core_indices('global')），保留仅供旧脚本引用
 SPEED_URL = 'https://dl.google.com/android/repository/repository2-3.xml'
+
+
+def speed_target():
+    """下载测速目标：settings.speed_url 可改，留空/异常回落内置 Google 源。"""
+    try:
+        return cfg().get('speed_url') or SPEED_URL
+    except Exception:
+        return SPEED_URL
 
 # ---------------------------------------------------------------- 工具函数
 
@@ -478,7 +477,6 @@ def http_code(opener, url, timeout=8):
         return 0, int((time.time() - t0) * 1000)
 
 
-GEMINI_PROBE = VERIFY[2][1]
 REGION_TEXT = {'ok': '可用', 'region': '✗ 被拒（400 User location is not supported）', '': '? 没回包'}
 
 
@@ -499,22 +497,217 @@ def http_code_body(opener, url, timeout=8):
     return code, int((time.time() - t0) * 1000), body.decode('utf-8', 'replace')
 
 
-GEO_URL = 'http://ip-api.com/json/?fields=status,countryCode,country,query'
-# 出口 IP 在这些地区时 Gemini API 必拒（Google 的可用地区名单以官方页面为准，这里只列确定拒的）
-GEO_BLOCKED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'IR', 'KP', 'CU', 'SY'}
+# 出口 IP 归属：多数据源依次回退。全部经代理口访问（域名在 rules/ai-domains.txt 里走 AI 组），
+# 查到的才是代理出口；不在规则表里的第三方域名会走直连，显示成国内宽带就错了。
+# ip-api 免费版只有 http，但字段最全（含 proxy/hosting/mobile/reverse）；其余各家是 HTTPS 兜底。
+GEO_SOURCES = [
+    ('ip-api', 'http://ip-api.com/json/?fields=status,message,continent,continentCode,country,countryCode,region,regionCode,regionName,city,district,zip,lat,lon,timezone,offset,currency,isp,org,as,asname,reverse,mobile,proxy,hosting,query'),
+    ('ipwho.is', 'https://ipwho.is/'),
+    ('ip.sb', 'https://api.ip.sb/geoip'),
+    ('freeipapi', 'https://free.freeipapi.com/api/v1/json'),
+    ('ipapi.is', 'https://api.ipapi.is/'),
+    ('ipinfo.io', 'https://ipinfo.io/json'),
+]
+# 统一后的字段（前端只认这一套；缺的写空串，不写 None）
+GEO_FIELDS = ('query', 'ipVersion', 'continent', 'continentCode', 'country', 'countryCode',
+              'regionName', 'regionCode', 'city', 'district', 'postal', 'latitude', 'longitude',
+              'timezone', 'timezoneAbbr', 'utcOffset', 'isp', 'org', 'as', 'asFull', 'asn', 'asname',
+              'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'source', 'sourceMs')
+GEO_REFRESH_LOCK = threading.Lock()
 
 
-def gemini_region(opener, timeout=8):
-    """返回 (状态, 说明)：'ok' = 出口地区可用；'region' = 被 Google 拒；'' = 没回包。
-    直接测 ip-api.com 获取出口 IP 所在地区作为判断参考。"""
-    code, _, body = http_code_body(opener, GEO_URL, timeout)
-    if not code:
-        return '', ''
-    m = re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body)
-    note = ('出口 %s' % m.group(1)) if m else ''
-    if m and m.group(1) in GEO_BLOCKED_CC:
-        return 'region', note + '（按 IP 粗判）'
-    return 'ok', note + ('（按 IP 粗判）' if m else '')
+def _geo_str(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if isinstance(v, (list, tuple)):
+        return ' '.join(_geo_str(x) for x in v if x not in (None, ''))
+    return '' if v is None else str(v).strip()
+
+
+def _geo_offset(sec):
+    """秒偏移 → UTC+08:00 这种写法；解析失败返回空串。"""
+    try:
+        n = int(float(sec))
+    except Exception:
+        return ''
+    sign = '+' if n >= 0 else '-'
+    n = abs(n)
+    return 'UTC%s%02d:%02d' % (sign, n // 3600, (n % 3600) // 60)
+
+
+def _geo_ipapi(j):
+    if not isinstance(j, dict) or j.get('status') != 'success' or not j.get('query'):
+        return {}
+    as_full = _geo_str(j.get('as'))
+    m = re.match(r'AS(\d+)', as_full)
+    return {
+        'query': j.get('query'), 'continent': j.get('continent'), 'continentCode': j.get('continentCode'),
+        'country': j.get('country'), 'countryCode': j.get('countryCode'),
+        'regionName': j.get('regionName'), 'regionCode': j.get('region'),
+        'city': j.get('city'), 'district': j.get('district'), 'postal': j.get('zip'),
+        'latitude': j.get('lat'), 'longitude': j.get('lon'),
+        'timezone': j.get('timezone'), 'utcOffset': _geo_offset(j.get('offset')),
+        'isp': j.get('isp'), 'org': j.get('org'), 'as': as_full, 'asFull': as_full,
+        'asn': m.group(1) if m else '', 'asname': j.get('asname'), 'reverse': j.get('reverse'),
+        'proxy': j.get('proxy'), 'hosting': j.get('hosting'), 'mobile': j.get('mobile'),
+    }
+
+
+def _geo_ipwhois(j):
+    if not isinstance(j, dict) or j.get('success') is False or not j.get('ip'):
+        return {}
+    conn = j.get('connection') or {}
+    tz = j.get('timezone') or {}
+    asn = _geo_str(conn.get('asn'))
+    org = _geo_str(conn.get('org'))
+    return {
+        'query': j.get('ip'), 'ipVersion': j.get('type'), 'continent': j.get('continent'),
+        'continentCode': j.get('continent_code'), 'country': j.get('country'), 'countryCode': j.get('country_code'),
+        'regionName': j.get('region'), 'regionCode': j.get('region_code'), 'city': j.get('city'),
+        'postal': j.get('postal'), 'latitude': j.get('latitude'), 'longitude': j.get('longitude'),
+        'timezone': tz.get('id'), 'timezoneAbbr': tz.get('abbr'),
+        'utcOffset': ('UTC' + _geo_str(tz.get('utc'))) if tz.get('utc') else '',
+        'isp': conn.get('isp'), 'org': org, 'asn': asn,
+        'asFull': ('AS' + asn + ' ' + org).strip() if asn else org, 'domain': conn.get('domain'),
+    }
+
+
+def _geo_ipsb(j):
+    if not isinstance(j, dict) or not j.get('ip'):
+        return {}
+    asn = _geo_str(j.get('asn'))
+    asorg = _geo_str(j.get('asn_organization'))
+    org = _geo_str(j.get('organization'))
+    return {
+        'query': j.get('ip'), 'continentCode': j.get('continent_code'), 'country': j.get('country'),
+        'countryCode': j.get('country_code'), 'regionName': j.get('region'), 'regionCode': j.get('region_code'),
+        'city': j.get('city'), 'latitude': j.get('latitude'), 'longitude': j.get('longitude'),
+        'timezone': j.get('timezone'), 'utcOffset': _geo_offset(j.get('offset')),
+        'isp': j.get('isp'), 'org': org or asorg, 'asn': asn,
+        'asFull': ('AS' + asn + ' ' + (asorg or org)).strip() if asn else (asorg or org), 'asname': asorg,
+    }
+
+
+def _geo_freeipapi(j):
+    if not isinstance(j, dict) or not j.get('ipAddress'):
+        return {}
+    asn = _geo_str(j.get('asn'))
+    asorg = _geo_str(j.get('asnOrganization'))
+    tzs = j.get('timeZones')
+    tzs = tzs[0] if isinstance(tzs, list) and tzs else _geo_str(j.get('timeZone'))
+    return {
+        'query': j.get('ipAddress'), 'ipVersion': ('IPv' + _geo_str(j.get('ipVersion'))) if j.get('ipVersion') else '',
+        'continent': j.get('continent'), 'continentCode': j.get('continentCode'),
+        'country': j.get('countryName'), 'countryCode': j.get('countryCode'),
+        'regionName': j.get('regionName'), 'regionCode': j.get('regionCode'), 'city': j.get('cityName'),
+        'postal': j.get('zipCode'), 'latitude': j.get('latitude'), 'longitude': j.get('longitude'),
+        'timezone': tzs, 'isp': asorg, 'org': asorg, 'asn': asn,
+        'asFull': ('AS' + asn + ' ' + asorg).strip() if asn else asorg, 'asname': asorg,
+        'proxy': j.get('isProxy'),
+    }
+
+
+def _geo_ipinfo(j):
+    # ipinfo.io/json：无 status 字段，有 ip 即算成功；country 字段是两位 ISO 代码（如 TW），无 proxy/hosting/mobile 标记
+    if not isinstance(j, dict) or not j.get('ip'):
+        return {}
+    loc = _geo_str(j.get('loc'))
+    lat = lon = ''
+    if loc and ',' in loc:
+        lat, lon = loc.split(',', 1)
+    as_full = _geo_str(j.get('org'))
+    m = re.match(r'AS(\d+)', as_full)
+    cc = _geo_str(j.get('country')).upper()
+    return {
+        'query': j.get('ip'), 'continent': j.get('continent'), 'continentCode': j.get('continent_code'),
+        'country': '', 'countryCode': cc,
+        'regionName': j.get('region'), 'regionCode': j.get('region_code'), 'city': j.get('city'),
+        'postal': j.get('postal'), 'latitude': lat, 'longitude': lon,
+        'timezone': j.get('timezone'), 'utcOffset': _geo_offset(j.get('utc_offset')),
+        'isp': j.get('org'), 'org': j.get('org'), 'as': as_full, 'asFull': as_full,
+        'asn': m.group(1) if m else '',
+    }
+
+
+def _geo_ipapiis(j):
+    # api.ipapi.is：字段为 ip/city/region/country/lat/lon/timezone/company/asn；无 proxy 标记
+    if not isinstance(j, dict) or not j.get('ip'):
+        return {}
+    as_full = _geo_str(j.get('asn'))
+    m = re.match(r'AS(\d+)', as_full)
+    return {
+        'query': j.get('ip'), 'country': j.get('country'),
+        'regionName': j.get('region'), 'regionCode': j.get('region_code'),
+        'city': j.get('city'), 'latitude': j.get('lat'), 'longitude': j.get('lon'),
+        'timezone': j.get('timezone'), 'isp': j.get('company'), 'org': j.get('company'),
+        'as': as_full, 'asFull': as_full, 'asn': m.group(1) if m else '',
+    }
+
+
+GEO_PARSERS = {'ip-api': _geo_ipapi, 'ipwho.is': _geo_ipwhois, 'ip.sb': _geo_ipsb,
+               'freeipapi': _geo_freeipapi, 'ipinfo.io': _geo_ipinfo, 'ipapi.is': _geo_ipapiis}
+
+
+def _geo_norm(info, source, ms):
+    """补齐统一字段：countryCode 大写、缺的字段写空串、标注数据源与耗时。"""
+    info = {k: _geo_str(v) for k, v in info.items() if k in GEO_FIELDS}
+    cc = (info.get('countryCode') or '').upper()
+    if cc:
+        info['countryCode'] = cc
+    q = info.get('query') or ''
+    if not info.get('ipVersion') and q:
+        info['ipVersion'] = 'IPv6' if ':' in q else 'IPv4'
+    if not info.get('as') and info.get('asFull'):
+        info['as'] = info['asFull']
+    if not info.get('asFull') and info.get('as'):
+        info['asFull'] = info['as']
+    info['source'] = source
+    info['sourceMs'] = str(int(ms))
+    return info
+
+
+def geo_probe(opener, timeout=8):
+    """读一次出口 IP 的归属信息：按 GEO_SOURCES 顺序回退，第一个成功的为准。
+    仅用于控制台展示（不参与节点判定）。返回 (文字摘要, 结构化信息)；全部失败返回 ('', {})。
+    多源串行时用总时限兜底：单源 timeout 之外再封顶整体耗时，避免逐源挂起把总耗时成倍拉长。"""
+    deadline = time.time() + max(timeout, 1) * 2
+    for name, url in GEO_SOURCES:
+        if time.time() >= deadline:
+            break
+        try:
+            code, ms, body = http_code_body(opener, url, timeout)
+        except Exception:
+            continue
+        if code != 200 or not body:
+            continue
+        try:
+            info = _geo_norm(GEO_PARSERS[name](json.loads(body)), name, ms)
+        except Exception:
+            info = {}
+        if not info.get('query'):
+            continue
+        cc = info.get('countryCode', '')
+        return ('出口 %s（按 IP 粗判）' % (cc or info['query'])), info
+    return '', {}
+
+
+def exit_geo_probe(opener, timeout=8):
+    """兼容旧调用：只要文字摘要。"""
+    return geo_probe(opener, timeout)[0]
+
+
+def remember_geo(res, st=None):
+    """把一次验证顺带拿到的出口归属写进 state；这次没探到就保留上次结果，不覆盖成空。"""
+    try:
+        st = st if st is not None else state()
+        gi = res.get('_geo_info') or {}
+        if isinstance(gi, dict) and gi.get('query'):
+            st['geo_info'] = {k: _geo_str(gi.get(k)) for k in GEO_FIELDS}
+            st['geo_time'] = int(time.time())
+        if res.get('_geo'):
+            st['exit_geo'] = res.get('_geo')
+    except Exception:
+        pass
 
 
 CLAUDE_URL = 'https://claude.ai/'
@@ -594,17 +787,6 @@ def core_indices(group, checks=None):
     checks = checks if checks is not None else verify_targets(group)
     idx = [i for i, t in enumerate(checks) if t[2]]
     return idx or list(range(min(3, len(checks))))
-
-
-def gemini_index(checks):
-    """URL 含 gemini / generativelanguage 的目标下标（出口地区判定挂在它身上）；没有就 -1。
-    2026-12-16 修：默认验证目标里是 Gemini API（generativelanguage.googleapis.com），旧判据只认 'gemini'，
-    导致 gi=-1、地区判定整个被跳过（status 里 gemini_region 恒为空）。"""
-    for i, t in enumerate(checks):
-        u = (t[1] or '').lower()
-        if 'gemini' in u or 'generativelanguage' in u:
-            return i
-    return -1
 
 
 def api(method, path, body=None, timeout=15):
@@ -1392,6 +1574,71 @@ def convert_share_links(text):
     return nodes
 
 
+
+def _node_key_of(block):
+    """从订阅节点块取 (type, server, port) 作去重键；取不全返回 None。"""
+    m = re.search(r'["\']?type["\']?\s*:\s*["\']?([\w-]+)', block)
+    t = m.group(1).lower() if m else ''
+    m = re.search(r'["\']?server["\']?\s*:\s*["\']?([^"\',\s}]+)', block)
+    srv = m.group(1) if m else ''
+    m = re.search(r'["\']?port["\']?\s*:\s*["\']?(\d+)', block)
+    prt = m.group(1) if m else ''
+    if not srv or not prt:
+        return None
+    return (t, srv, prt)
+
+
+_TOP_KEY = re.compile(r"^['\"]?[A-Za-z_][\w-]*['\"]?\s*:")
+_ITEM = re.compile(r'^\s*-\s')
+
+
+def _dedupe_conf_text(text, gseen):
+    """纯文本级跨源去重：只处理顶层 proxies: 下的列表条目，按 (type, server, port) 先到先得。
+    不依赖 YAML 库（嵌入式运行时没有 PyYAML）。兼容 "- key:" 顶格与 "  - key:" 缩进两种写法。
+    返回 (新文本, 跳过数, 保留数)；结构不识别返回 (None, 0, 0)，调用方原样保存。"""
+    lines = text.splitlines(True)
+    pi = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^['\"]?proxies['\"]?\s*:\s*$", ln.rstrip('\r\n')):
+            pi = i
+            break
+    if pi is None:
+        return None, 0, 0
+    head = lines[:pi + 1]
+    j = pi + 1
+    while j < len(lines):
+        ln = lines[j]
+        if ln.strip() and not _ITEM.match(ln) and _TOP_KEY.match(ln):
+            break
+        j += 1
+    body, tail = lines[pi + 1:j], lines[j:]
+    starts = [k for k, ln in enumerate(body) if _ITEM.match(ln)]
+    if not starts:
+        return None, 0, 0
+    segs = []
+    if starts[0] > 0:
+        segs.append((False, body[:starts[0]]))
+    for idx, st in enumerate(starts):
+        en = starts[idx + 1] if idx + 1 < len(starts) else len(body)
+        segs.append((True, body[st:en]))
+    out, skipped, kept = [], 0, 0
+    for is_item, blk in segs:
+        if not is_item:
+            out.extend(blk)
+            continue
+        key = _node_key_of(''.join(blk))
+        if key is not None and key in gseen:
+            skipped += 1
+            continue
+        if key is not None:
+            gseen.add(key)
+        kept += 1
+        out.extend(blk)
+    if skipped == 0:
+        return None, 0, kept
+    return ''.join(head + out + tail), skipped, kept
+
+
 def normalize_subscription(data):
     """订阅内容 → 节点 dict 列表（Clash YAML 由内核解析，这里只处理 base64 分享链接格式）。"""
     text = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data
@@ -1601,6 +1848,9 @@ def cmd_sub_add(url, name=None):
     if not name:
         name = os.path.splitext(os.path.basename(urllib.parse.urlparse(url).path))[0] or 'sub%d' % (len(c['subs']) + 1)
         name = re.sub(r'[^\w\-]+', '_', name)[:40]
+    if not re.match(r'^[A-Za-z0-9._-]{1,64}$', name):
+        print('订阅名非法（只允许字母数字 . _ -，最长 64）：', name)
+        return False
     if url.startswith('file:') or not re.match(r'^https?://', url):
         p = url[5:] if url.startswith('file:') else url
         if not os.path.isabs(p):
@@ -1629,8 +1879,16 @@ def cmd_sub_update(only=None):
         print('没有订阅源。')
         return False
     ok_any = False
+    # 2026-12-20：跨订阅去重。各源之间重复率实测 58.7%（2233 条里仅 923 条唯一），
+    # 重复节点会各自占用测速名额、拉长启动与看门狗遍历，且同一台机器被反复计入存活率。
+    # 规则：按 config 里 subs 的顺序先到先得，后面的源只保留前面没有的 (type, server, port)。
+    gseen, gdup = set(), 0
+    dedupe_on = c.get('dedupe_subs', True)
     for s in c['subs']:
         if only and s['name'] not in only:
+            continue
+        if not re.match(r'^[A-Za-z0-9._-]{1,64}$', s['name']):
+            print('  ✗ %-20s 订阅名非法，跳过' % s['name'])
             continue
         if not s.get('enabled', True):
             continue
@@ -1654,18 +1912,35 @@ def cmd_sub_update(only=None):
         nodes = normalize_subscription(data)
         out = SUBS + os.sep + s['name'] + '.yaml'
         if nodes is None:
-            with open(out, 'wb') as f:
-                f.write(data)
-            cnt = len(re.findall(r'(?m)^\s*-?\s*[\'"]?type[\'"]?\s*:\s*[\'"]?\w+', data.decode('utf-8', 'replace')))
-            kind = 'clash-yaml'
+            txt = data.decode('utf-8', 'replace')
+            raw_cnt = len(re.findall(r'(?m)^\s*-?\s*[\'"]?type[\'"]?\s*:\s*[\'"]?\w+', txt))
+            kind, cnt = 'clash-yaml', raw_cnt
+            nt, skipped, kept = (None, 0, 0)
+            if dedupe_on:
+                nt, skipped, kept = _dedupe_conf_text(txt, gseen)
+            if nt is not None:
+                gdup += skipped
+                cnt = kept
+                with open(out, 'w', encoding='utf-8', newline='\n') as f:
+                    f.write(nt)
+                print('    - 跨源重复跳过 %d 条，保留 %d 条' % (skipped, kept))
+            else:
+                with open(out, 'wb') as f:
+                    f.write(data)
         else:
             seen, uniq = set(), []
+            _dup = 0
             for n in nodes:
                 key = (n['type'], n.get('server'), n.get('port'))
-                if key in seen:
+                if key in seen or (dedupe_on and key in gseen):
+                    _dup += 1
                     continue
                 seen.add(key)
+                if dedupe_on:
+                    gseen.add(key)
                 uniq.append(n)
+            if dedupe_on:
+                gdup += _dup
             names = {}
             for n in uniq:
                 base = n['name']
@@ -1690,6 +1965,8 @@ def cmd_sub_update(only=None):
             exp = time.strftime('%Y-%m-%d', time.localtime(ui['expire'])) if ui.get('expire') else '-'
             print('     流量 %s / %s（%.1f%%）  到期 %s' % (
                 human_bytes(used), human_bytes(total) if total else '不限', (used / total * 100) if total else 0, exp))
+    if dedupe_on and gdup:
+        print('  去重合计：跨源重复跳过 %d 条' % gdup)
     return ok_any
 
 
@@ -1704,6 +1981,9 @@ def cmd_sub_list():
 
 def cmd_sub_rm(name):
     c = cfg()
+    if not re.match(r'^[A-Za-z0-9._-]{1,64}$', name):
+        print('订阅名非法，不移除：', name)
+        return False
     c['subs'] = [s for s in c['subs'] if s['name'] != name]
     save_json(CONFIG_PATH, c)
     try:
@@ -1724,7 +2004,7 @@ DEFAULT_RULES = """# aiproxy 分流域名（只写走代理的域名；不在列
 @DIRECT google-analytics-cn.com
 @DIRECT googletagmanager-cn.com
 @DIRECT www.googleapis.cn
-# ---- Google / Gemini ----
+# ---- Google / Gemini 网页 ----
 google.com
 googleapis.com
 gstatic.com
@@ -1878,8 +2158,13 @@ discordapp.net
 telegram.org
 t.me
 telegram.me
-# ---- 出口地区检测（aiproxy 优选节点时查出口 IP 所在地，只放行这一个域名） ----
+# ---- 出口 IP 归属查询（控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） ----
 ip-api.com
+ipwho.is
+api.ip.sb
+free.freeipapi.com
+ipinfo.io
+api.ipapi.is
 """
 
 AI_DOMAIN_RULES = """# aiproxy 分流域名（只写走代理的域名；不在列表里的一律 DIRECT）
@@ -1891,7 +2176,7 @@ AI_DOMAIN_RULES = """# aiproxy 分流域名（只写走代理的域名；不在�
 @DIRECT google-analytics-cn.com
 @DIRECT googletagmanager-cn.com
 @DIRECT www.googleapis.cn
-# ---- Google / Gemini ----
+# ---- Google / Gemini 网页 ----
 google.com
 googleapis.com
 gstatic.com
@@ -2031,26 +2316,31 @@ discordapp.net
 telegram.org
 t.me
 telegram.me
-# ---- 出口地区检测（aiproxy 优选节点时查出口 IP 所在地，只放行这一个域名） ----
+# ---- 出口 IP 归属查询（控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） ----
 ip-api.com
+ipwho.is
+api.ip.sb
+free.freeipapi.com
+ipinfo.io
+api.ipapi.is
 """
 
 
-DEFAULT_GOOGLE_RULES = """# aiproxy Google / Gemini 专用域名表
-# 语法：@AI-Google 域名 → 走 Google 专组（默认最快，可在控制台单独锁地区池）
+DEFAULT_GOOGLE_RULES = """# aiproxy Google / Gemini 网页域名表（走 AI 组，只保证网页能打开）
+# 语法：@AI 域名 → 走 AI 组（境外节点，保证网页能打开）
 # 生效顺序：ai-domains.txt → 本文件
 # ------------------------------------------------------------------
-@AI-Google gemini.google.com
-@AI-Google aistudio.google.com
-@AI-Google generativelanguage.googleapis.com
-@AI-Google aiplatform.googleapis.com
-@AI-Google ai.google.dev
-@AI-Google makersuite.google.com
-@AI-Google notebooklm.google
-@AI-Google deepmind.com
-@AI-Google deepmind.google
-@AI-Google apis.google.com
-@AI-Google accounts.google.com
+@AI gemini.google.com
+@AI aistudio.google.com
+@AI generativelanguage.googleapis.com
+@AI aiplatform.googleapis.com
+@AI ai.google.dev
+@AI makersuite.google.com
+@AI notebooklm.google
+@AI deepmind.com
+@AI deepmind.google
+@AI apis.google.com
+@AI accounts.google.com
 """
 
 
@@ -2071,7 +2361,7 @@ REJECT_DOMAINS = [
 
 
 def build_rules():
-    """规则顺序：私网直连 → REJECT（可选）→ 国内强制直连 → AI 文件规则（AI / AI-Google 组）
+    """规则顺序：私网直连 → REJECT（可选）→ 国内强制直连 → AI 文件规则（AI 组）
     → 内置外网通用表（PROXY 组）→ MATCH,<final>（默认 DIRECT，国内永不误走代理）。"""
     c = cfg()
     rs = c.get('rule_sets', {}) or {}
@@ -2091,7 +2381,7 @@ def build_rules():
     if rs.get('ai', True):
         if not os.path.exists(RULES_PATH):
             write_default_rules()
-        known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_AI_GOOGLE, GROUP_AI_GOOGLE_AUTO, 'DIRECT', 'REJECT'}
+        known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, 'DIRECT', 'REJECT'}
 
         def _read_rules(rp):
             if not os.path.exists(rp):
@@ -2100,7 +2390,7 @@ def build_rules():
                 return f.read().splitlines()
 
         _main = _read_rules(RULES_PATH)
-        # 顺序：主表 @DIRECT 例外（最先）→ Google 专表（@AI-Google 必须先于 googleapis.com 等父域）
+        # 顺序：主表 @DIRECT 例外（最先）→ Google 专表（@AI 必须先于 googleapis.com 等父域）
         #      → 主表其余 → 内置通用表
         _direct = [l for l in _main if l.strip().startswith('@DIRECT ')]
         _rest = [l for l in _main if not l.strip().startswith('@DIRECT ')]
@@ -2134,16 +2424,26 @@ def build_rules():
 
 
 def sub_node_names():
-    """扫 run/subs/*.yaml 里所有节点名 → 判断哪些地区池真的有节点（避免建空组）。"""
-    out = []
+    """扫 run/subs/*.yaml 的 proxies: 段节点名 → 判断哪些地区池真的有节点（避免建空组）。
+    只认 proxies 段：早期按行匹配 name: 会把 proxy-groups 里的组名当节点名，
+    导致 AI_POOLS 正则命中组名、建出只含组名的空 url-test 组（2026-12-20 修复）。"""
+    out = set()
     try:
         for fn in os.listdir(SUBS):
             if not fn.lower().endswith(('.yaml', '.yml')):
                 continue
             try:
                 with open(os.path.join(SUBS, fn), 'r', encoding='utf-8', errors='ignore') as f:
+                    section = None
                     for ln in f:
                         s = ln.strip()
+                        if not s or s.startswith('#'):
+                            continue
+                        if not ln[:1].isspace():
+                            section = s.split(':', 1)[0].strip() if ':' in s else None
+                            continue
+                        if section != 'proxies':
+                            continue
                         if s.startswith('- name:'):
                             v = s[7:].strip().strip('\'"')
                         elif s.startswith('name:'):
@@ -2151,12 +2451,13 @@ def sub_node_names():
                         else:
                             continue
                         if v:
-                            out.append(v)
-            except Exception:
+                            out.add(v)
+            except Exception as e:
+                print('[subs] 解析失败 %s：%s' % (fn, e))
                 continue
     except Exception:
         pass
-    return out
+    return sorted(out)
 
 
 def build_core_config():
@@ -2165,6 +2466,9 @@ def build_core_config():
     providers, names = {}, []
     for s in c['subs']:
         if not s.get('enabled', True):
+            continue
+        if not re.match(r'^[A-Za-z0-9._-]{1,64}$', s['name']):
+            print('[config] 订阅名非法（只允许字母数字 . _ -）：%r，已跳过' % s['name'])
             continue
         p = os.path.join(SUBS, s['name'] + '.yaml')
         if not os.path.exists(p):
@@ -2181,10 +2485,9 @@ def build_core_config():
     ai_extra = {'exclude-filter': region} if region else {}
     customs = load_custom_nodes()
     custom_names = [n['name'] for n in customs]
-    # ---- 地区池（只对订阅里真实存在的地区建组）+ Google/Gemini 专组 ----
+    # ---- 地区池（只对订阅里真实存在的地区建组）----
     names_low = [str(x) for x in sub_node_names()]
     pool_groups = []
-    google_members = []
     for code, label, pat in AI_POOLS:
         try:
             hit = any(re.search(pat, nm, re.I) for nm in names_low)
@@ -2198,23 +2501,11 @@ def build_core_config():
             'url': c['test_url'], 'interval': 300, 'tolerance': 80, 'lazy': True,
             **({'exclude-filter': region} if region else {}),
         })
-        if code in GOOGLE_OK_CODES:
-            google_members.append(gname)
     groups = [
-        {'name': GROUP, 'type': 'select', 'proxies': custom_names + [GROUP_AUTO, GROUP_FB, GROUP_AI_GOOGLE, GROUP_G_AUTO, GROUP_G_FB, GROUP_G, 'DIRECT'], 'use': names, **ai_extra},
+        {'name': GROUP, 'type': 'select', 'proxies': custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO, GROUP_G_FB, GROUP_G, 'DIRECT'], 'use': names, **ai_extra},
         {'name': GROUP_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
          'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True, **ai_extra},
-        # Google / Gemini 专组：默认跟 AI-Google-AUTO（按 gemini.google.com 实测延迟选节点；AUTO 组按 gstatic 204 选，
-        # 曾出现最快节点能通 gstatic 但连 Gemini 超时导致 Gemini 不可用）；也可手动锁地区池或单节点
-        # 注意：成员里不能出现 GROUP（AI 组已把 AI-Google 列为自己成员，互相引用会被内核判环）
-        # 顺序很关键：AI-Google-AUTO 放第一个，select 组默认取首项，否则会默认落到某个可能已死的地区池
-        {'name': GROUP_AI_GOOGLE_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names,
-         'url': 'https://gemini.google.com/', 'expected-status': '200',
-         'interval': 300, 'tolerance': 80, 'lazy': True, **ai_extra},
-        {'name': GROUP_AI_GOOGLE, 'type': 'select',
-         'proxies': [GROUP_AI_GOOGLE_AUTO] + custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO] + google_members + ['DIRECT'],
-         'use': names, **ai_extra},
         {'name': GROUP_G, 'type': 'select', 'proxies': custom_names + [GROUP_G_AUTO, GROUP_G_FB, GROUP_AUTO, 'DIRECT'], 'use': names},
         {'name': GROUP_G_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
          'tolerance': 80, 'lazy': True},
@@ -2335,7 +2626,8 @@ def all_nodes():
             if p.get('type') in GROUP_TYPES:
                 continue
             hist = p.get('history') or (p.get('extra') or {}).get('history') or []
-            delay = hist[-1]['delay'] if hist else 0
+            last = hist[-1] if hist else {}
+            delay = last.get('delay', 0) if isinstance(last, dict) else 0
             alive = p.get('alive', (p.get('extra') or {}).get('alive', False))
             nodes.append({'name': p['name'], 'type': p['type'], 'alive': bool(alive), 'delay': delay, 'provider': pname})
     return nodes
@@ -2348,13 +2640,20 @@ def delay_one(name, url=None, timeout=5000):
     return 0
 
 
-def test_all_delays(workers=8, timeout=5000, group=None):
+def test_all_delays(workers=8, timeout=None, group=None):
     """优先走 /group/AUTO/delay：mihomo 自己并发测全部节点，一次返回 {name: delay}。
     实测本版本 provider 节点不在 /proxies/{name} 里（404），逐节点接口只作兜底。
-    group：按哪个组测（AUTO 组已排除香港等地区；PROXY-AUTO 组含全部节点）。"""
+    group：按哪个组测（AUTO 组已排除香港等地区；PROXY-AUTO 组含全部节点）。
+    timeout：毫秒；None 时取 settings.test_timeout（默认 5000）。"""
     nodes = all_nodes()
     if not nodes:
         return []
+    if not timeout:
+        try:
+            timeout = int(cfg().get('test_timeout') or 5000)
+        except Exception:
+            timeout = 5000
+    timeout = max(1000, min(int(timeout), 20000))
     got = {}
     group_ok = False
     try:
@@ -2363,6 +2662,25 @@ def test_all_delays(workers=8, timeout=5000, group=None):
         group_ok = True
     except Exception:
         got = {}
+    # 补测只在「比上一轮明显变差」时触发，而不是无条件按比例触发：
+    # 一次扫描对上千节点偏紧（实测 948 节点约 6 成测出），慢节点会被记成超时；
+    # 但常态化补测会把一次手动测速从十几秒拖到几分钟，故以上一轮成功率为基准，
+    # 掉 15 个百分点以上才用 9 秒再扫一轮并合并（取较快值）。
+    rate = len(got) / float(len(nodes))
+    try:
+        pc = state()
+        prev_ok, prev_tot = int(pc.get('delay_ok') or 0), int(pc.get('delay_tot') or 0)
+    except Exception:
+        prev_ok, prev_tot = 0, 0
+    prev_rate = (prev_ok / float(prev_tot)) if prev_tot else 0.0
+    if group_ok and prev_rate >= 0.55 and rate < prev_rate - 0.15 and timeout < 9000:
+        try:
+            r2 = api('GET', '/group/%s/delay?url=%s&timeout=%d' % (q(group or GROUP_AUTO), q(cfg()['test_url']), 9000), timeout=300)
+            for k, v in (r2 or {}).items():
+                if isinstance(v, int) and v > 0 and (k not in got or v < got[k]):
+                    got[k] = v
+        except Exception:
+            pass
     if group_ok:
         # group 接口返回后，provider 里的 history/alive 已被内核更新；重新读一遍拿准确状态
         try:
@@ -2384,6 +2702,14 @@ def test_all_delays(workers=8, timeout=5000, group=None):
                     n['delay'] = 0
                 n['alive'] = n['delay'] > 0
     nodes.sort(key=lambda x: (not x['alive'], x['delay'] or 99999))
+    # 记下本轮成功率，作为下一轮「是否明显变差」的基准（只进 state，不进配置）
+    try:
+        pc = state()
+        pc['delay_ok'] = len(got) if group_ok else sum(1 for n in nodes if n['alive'])
+        pc['delay_tot'] = len(nodes)
+        save_state()
+    except Exception:
+        pass
     return nodes
 
 
@@ -2419,17 +2745,14 @@ def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai'):
         results[label] = http_code(op, url, timeout)
     with ThreadPoolExecutor(max_workers=4) as ex:
         list(ex.map(one, list(idx)))
-    # 并发打同一节点容易把慢站（Gemini/AI Studio 走多跳重定向）挤成 0；失败的项串行补测一次再下结论
+    # 并发打同一节点容易把慢站（多跳重定向的站点）挤成 0；失败的项串行补测一次再下结论
     retry = [i for i in idx if results.get(checks[i][0], (0, 0))[0] == 0]
     if retry and len(list(idx)) > 1:
         for i in retry:
             label, url = checks[i]
             results[label] = http_code(op, url, max(timeout, 25))
-    # 只要验证目标里有 Gemini，就顺带读一次响应体：出口地区被 Google 拒的节点不能用
-    tv = verify_targets(group)
-    gi = gemini_index(tv)
-    if gi >= 0 and gi in idx:
-        results['_region'], results['_geo'] = gemini_region(op, timeout)
+    # 顺手记一次出口地区（只给控制台显示，不参与判定）
+    results['_geo'], results['_geo_info'] = geo_probe(op, timeout)
     # AI 组里带 Claude 目标时，用浏览器指纹头重探一次：地区被拒 / CF 拦截的节点不能用（403 不算「有回包」）。
     # 注意遍历完整 checks 而不是 idx：Claude 默认是 core=false，idx 里没有它，但判定仍要看它。
     if group == 'ai':
@@ -2462,20 +2785,18 @@ def verify_chain_via_log(host_hint, timeout=4):
 
 
 def node_ok_for_ai(results, checks=None):
-    """Gemini 必须有 HTTP 回包且出口地区没被拒，core 项里最多差一项有回包（任何状态码都证明网络可达）。"""
+    """core 项里最多差一项有回包（任何状态码都证明网络可达）。"""
     checks = checks if checks is not None else verify_targets('ai')
-    gi = gemini_index(checks)
     codes = [results.get(checks[i][0], (0, 0))[0] for i in core_indices('ai', checks)]
-    gemini_ok = (results.get(checks[gi][0], (0, 0))[0] != 0) if gi >= 0 else True
     need = max(1, len(codes) - 1)   # core 项至少差一项有回包（1 项：必须过；3 项：≥2；4 项：≥3）
     # Claude 属非 core 项：Cloudflare 403 挑战是数据中心 IP 共性拦截，与其余 AI 可用性无必然关联，
     # 不否决节点；仅出口地区被拒(region)记为不可用。探测结果仍在控制台展示。
     claude_blocked = results.get('_claude') == 'region'
-    return (not claude_blocked) and gemini_ok and results.get('_region') != 'region' and sum(1 for c in codes if c) >= need
+    return (not claude_blocked) and sum(1 for c in codes if c) >= need
 
 
 def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
-    """延迟排序 → 真实端点验证（≥3/4 有回包、Gemini API 有回包、出口地区没被拒）→ 对通过的前几个测吞吐 → 固定最快且可用的 → 全量复验。
+    """延迟排序 → 真实端点验证（≥3/4 有回包）→ 对通过的前几个测吞吐 → 固定最快且可用的 → 全量复验。
     按延迟顺序最多验 scan 个节点（免费节点名字写的地区常和真实出口不符，只验前几个会全军覆没）。"""
     st = state()
     checks_ai = verify_targets('ai')
@@ -2502,13 +2823,10 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             break
         verified += 1
         select_node(n['name'])
-        select_node(n['name'], GROUP_AI_GOOGLE)   # Gemini 走 AI-Google 组：验证候选节点时同步切过去，测的才是这个节点本身
         res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
         ok = node_ok_for_ai(res, checks_ai)
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_ai[i][0].split(' ')[0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai)
-        if res.get('_region') == 'region':
-            line += '  ← 出口地区被 Gemini API 拒 %s' % (res.get('_geo') or '')
         if res.get('_claude') in ('region', 'challenge'):
             line += '  ← Claude %s' % (res.get('_claude_note') or res.get('_claude'))
         if verbose:
@@ -2525,11 +2843,8 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     if not passed:
         # 退回自动选择
         select_node(GROUP_AUTO)
-        select_node(GROUP_AI_GOOGLE_AUTO, GROUP_AI_GOOGLE)   # Gemini 组回到按 gemini.google.com 实测选出的最快节点
         st['pinned'] = ''
-        st['google_pinned'] = ''
         st['backup'] = []
-        st['gemini_region'] = ''
         st['claude_region'] = ''
         save_state()
         if verbose:
@@ -2539,30 +2854,25 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     if by_speed and len(passed) > 1:
         for n in passed[:4]:
             select_node(n['name'])
-            _, n['kbps'], _ = speed_via_proxy(SPEED_URL, max_bytes=1_500_000, timeout=10)
+            _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
             if verbose:
                 print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
         passed.sort(key=lambda x: (-x['kbps'], x['delay']))
         chosen = passed[0]
         select_node(chosen['name'])
-    select_node(chosen['name'], GROUP_AI_GOOGLE)   # AI-Google 组锁到同一个节点，避免 Gemini 仍走旧的 AUTO 选出的坏节点
     # 最终节点全量复验（6 个端点），结果进 status / 控制台
     full = verify_via_proxy(None, timeout=10)
     st['last_verify'] = verify_public(full)
-    st['gemini_region'] = full.get('_region', '')
     st['claude_region'] = full.get('_claude', '')
-    st['exit_geo'] = full.get('_geo', '')
+    remember_geo(full, st)
     st['pinned'] = chosen['name']
-    st['google_pinned'] = chosen['name']
     st['backup'] = [n['name'] for n in passed[1:4]]
     save_state()
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:4] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
         print('已固定节点：%s（%dms%s）%s  共验证 %d 个' % (chosen['name'], chosen['delay'],
               (', %d KB/s' % chosen['kbps']) if 'kbps' in chosen else '', extra, verified))
-        if st['gemini_region'] == 'region':
-            print('注意：这个节点的出口地区仍被 Gemini API 拒，订阅里没有更好的节点了。')
-        elif st.get('exit_geo'):
+        if st.get('exit_geo'):
             print('出口地区：%s' % st['exit_geo'])
         if st.get('claude_region') in ('region', 'challenge'):
             print('注意：这个节点的 claude.ai 仍被拒/被 Cloudflare 拦（%s），订阅里没有更好的节点了。' % st['claude_region'])
@@ -2630,7 +2940,7 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
     if by_speed and len(passed) > 1:
         for n in passed[:3]:
             select_node(n['name'], GROUP_G)
-            _, n['kbps'], _ = speed_via_proxy(SPEED_URL, max_bytes=1_500_000, timeout=10)
+            _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
             if verbose:
                 print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
         passed.sort(key=lambda x: (-x['kbps'], x['delay']))
@@ -2773,7 +3083,10 @@ def cmd_reload():
     if not is_running():
         print('配置已生成：%d 条规则（内核未运行，start 时生效）' % len(conf['rules']))
         return True
-    api('PUT', '/configs?force=true', {'path': CORE_CFG}, timeout=30)
+    rr = api('PUT', '/configs?force=true', {'path': CORE_CFG}, timeout=30)
+    if isinstance(rr, dict) and rr.get('error'):
+        print('热重载失败：', rr)
+        return False
     time.sleep(0.5)
     n = len((api('GET', '/rules') or {}).get('rules', []))
     st = state()
@@ -2791,13 +3104,6 @@ def cmd_reload():
             st['global_pinned'] = ''
             save_state()
             print('外网组原固定节点已不在订阅里，切回 %s' % GROUP_G_AUTO)
-    if st.get('google_pinned'):
-        r = select_node(st['google_pinned'], GROUP_AI_GOOGLE)
-        if r is False or (isinstance(r, dict) and r.get('message')):
-            select_node(GROUP_AI_GOOGLE_AUTO, GROUP_AI_GOOGLE)
-            st['google_pinned'] = ''
-            save_state()
-            print('Google 专组原固定节点已不在订阅里，切回 %s' % GROUP_AI_GOOGLE_AUTO)
     print('热重载完成：%d 条规则（内核已载入 %d 条），%d 个订阅源，当前节点 %s / 外网组 %s' % (
         len(conf['rules']), n, len(conf['proxy-providers']), current_selection()[0], current_selection(GROUP_G)[0]))
     return True
@@ -2840,7 +3146,7 @@ def cmd_select(name, group=None):
         return False
     group = group or GROUP
     r = select_node(name, group)
-    if r.get('error'):
+    if r is False or (isinstance(r, dict) and r.get('error')):
         print('切换失败：', r)
         return False
     close_all_connections()
@@ -2853,16 +3159,11 @@ def cmd_select(name, group=None):
         print('外网组已固定：%s   %s' % (name, '  '.join('%s=%s' % (tv_g[i][0].split(' ')[0], res.get(tv_g[i][0], (0, 0))[0]) for i in core_indices('global', tv_g))))
         return True
     tv_a = verify_targets('ai')
-    if group == GROUP_AI_GOOGLE:
-        # 只改 Gemini 专组：不动 AI 主组锁
-        st['google_pinned'] = '' if name in (GROUP_AI_GOOGLE_AUTO, GROUP_AUTO, GROUP_FB, GROUP_G_AUTO) else name
-        save_state()
-    else:
-        st['pinned'] = name
-        save_state()
+    st['pinned'] = name
+    save_state()
     res = verify_via_proxy(core_indices('ai', tv_a), timeout=12, checks=tv_a)
-    print(('Google 专组已固定：' if group == GROUP_AI_GOOGLE else '已固定：') + '%s   %s' % (name, '  '.join('%s=%s' % (tv_a[i][0].split(' ')[0], res.get(tv_a[i][0], (0, 0))[0]) for i in core_indices('ai', tv_a))))
-    print('Gemini API 出口地区：%s %s' % (REGION_TEXT.get(res.get('_region', ''), res.get('_region')), res.get('_geo') or ''))
+    print('已固定：' + '%s   %s' % (name, '  '.join('%s=%s' % (tv_a[i][0].split(' ')[0], res.get(tv_a[i][0], (0, 0))[0]) for i in core_indices('ai', tv_a))))
+    print('出口地区：%s' % (res.get('_geo') or ''))
     if '_claude' in res:
         print('Claude 网页可用性：%s %s' % (CLAUDE_TEXT.get(res.get('_claude', ''), res.get('_claude')), res.get('_claude_note') or ''))
     return True
@@ -3088,12 +3389,9 @@ def cmd_check(quick=True):
         print('  %-16s %-14s %-14s %s %s' % (name, dstr, '%s %dms' % (pc or '不通', pm), chain or '?', flag))
         if not good:
             ok = False; fails.append('AI 站点 %s 直连=%s 经代理=%s 链路=%s' % (name, dc, pc, chain))
-    reg, note = gemini_region(opener_proxy(), 10)
-    print('  判定口径：直接访问 Gemini 网页，能正常打开就算可用。出口地区仅作参考。')
-    if reg == 'region':
-        ok = False; fails.append('Gemini API 出口地区被拒（400 User location is not supported）')
+    print('  判定口径：直接访问 AI 站点网页，能正常打开就算可用。')
     print('== 3. 经代理下载速度（Google 源，≤3MB） ==')
-    n, kbps, ms = speed_via_proxy(SPEED_URL)
+    n, kbps, ms = speed_via_proxy(speed_target())
     print('  %.0f KB 用时 %dms  ≈ %d KB/s' % (n / 1024, ms, kbps))
     if n == 0 or kbps < 20:
         ok = False; fails.append('下载速度过低 %d KB/s' % kbps)
@@ -3320,11 +3618,10 @@ def status_payload(fresh=False):
     running = 'version' in v and pid_alive(read_pid())
     now, nodes, mode = '', [], 'rule'
     gnow = ''
-    ggnow = ''
     if running:
         try:
-            gnows = _group_nows((GROUP, GROUP_G, GROUP_AI_GOOGLE))
-            now, gnow, ggnow = gnows[GROUP], gnows[GROUP_G], gnows[GROUP_AI_GOOGLE]
+            gnows = _group_nows((GROUP, GROUP_G))
+            now, gnow = gnows[GROUP], gnows[GROUP_G]
             nodes = all_nodes()
             mode = core_mode()
         except Exception:
@@ -3337,19 +3634,29 @@ def status_payload(fresh=False):
             uptime = int(time.time() - os.path.getmtime(PID_PATH))
         except Exception:
             pass
+    traf = {'conns': 0, 'up_total': 0, 'down_total': 0, 'mem': 0}
+    if running:
+        try:
+            cc = api('GET', '/connections', timeout=3)
+            if isinstance(cc, dict) and 'connections' in cc:
+                traf = {'conns': len(cc.get('connections') or []), 'up_total': int(cc.get('uploadTotal') or 0),
+                        'down_total': int(cc.get('downloadTotal') or 0), 'mem': int(cc.get('memory') or 0)}
+        except Exception:
+            pass
     out = {
         'running': running, 'version': v.get('version', ''), 'pid': read_pid() if running else 0,
+        'traffic_stats': traf,
+        'geo_info': st.get('geo_info') or {}, 'geo_time': st.get('geo_time', 0),
+        'sys_info': {'os': platform.platform(), 'arch': platform.machine(), 'py': platform.python_version(), 'app': VERSION_LABEL},
         'admin': is_running_as_admin(),
         'port': c['port'], 'api_port': c['api_port'], 'web_port': c['web_port'],
         'selected': now, 'pinned': st.get('pinned', ''), 'backup': st.get('backup', []), 'bad': st.get('bad', {}),
         'global_selected': gnow, 'global_pinned': st.get('global_pinned', ''), 'global_backup': st.get('global_backup', []),
-        'google_selected': ggnow, 'google_pinned': st.get('google_pinned', ''),
         'bad_global': st.get('bad_global', {}),
         'global_verify': {k: list(v) for k, v in (st.get('global_verify') or {}).items()},
         'watch_global_ok': st.get('watch_global_ok', 0),
         'nodes_total': len(nodes), 'nodes_alive': sum(1 for n in nodes if n['alive']),
         'last_verify': {k: list(v) for k, v in (st.get('last_verify') or {}).items()},
-        'gemini_region': st.get('gemini_region', ''),
         'claude_region': st.get('claude_region', ''),
         'exit_geo': st.get('exit_geo', ''),
         'testing': bool(st.get('testing')), 'last_test': st.get('last_test', 0),
@@ -3368,7 +3675,7 @@ def status_payload(fresh=False):
         'app_label': VERSION_LABEL,
         'repo': REPO, 'repo_raw': REPO_RAW, 'repo_prog': REPO_PROG, 'sub_repo': SUB_REPO_RAW,
         'update': latest_release(),
-        'settings': {k: c.get(k) for k in ('test_url', 'log_level', 'exclude_types', 'exclude_regions', 'watch_interval',
+        'settings': {k: c.get(k) for k in ('test_url', 'test_timeout', 'speed_url', 'log_level', 'exclude_types', 'exclude_regions', 'watch_interval',
                                             'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size',
                                             'close_action', 'cache_auto_clean')},
     }
@@ -3606,7 +3913,7 @@ def cmd_pack():
     info = {
         'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'notes': 'V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
+        'notes': 'V1.1.4：去掉 Google/Gemini 专项优化——不再建 AI-Google 地区专组、不再单独判定 Gemini 出口地区，Google/Gemini 网页统一走 AI 组（只保证网页能打开）；订阅源跨源重复节点自动去重（同名同参数只留一份），Linux 无 PyYAML 环境下也能去重。V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
     }
     lj = os.path.join(dist, 'latest.json')
     with open(lj, 'w', encoding='utf-8') as f:
@@ -3848,12 +4155,27 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     else:
                         st['last_verify'] = new
                     st['last_test'] = int(time.time())
-                    st['gemini_region'] = res.get('_region', '')
                     st['claude_region'] = res.get('_claude', '')
-                    st['exit_geo'] = res.get('_geo', '')
+                    remember_geo(res, st)
                     save_state()
-                    self._json({'results': st['last_verify'], 'region': st['gemini_region'], 'geo': st['exit_geo'],
+                    self._json({'results': st['last_verify'], 'geo': st['exit_geo'],
                                 'claude': st.get('claude_region', ''), 'claude_note': res.get('_claude_note', '')})
+        elif p == '/api/geo':
+            if not is_running():
+                self._json({'error': 'not running'}, 503)
+            else:
+                # 只刷新出口 IP 归属（控制台「IP 信息 → 刷新」）：不跑节点验证、不换节点、不动固定节点
+                with GEO_REFRESH_LOCK:
+                    summary, info = geo_probe(opener_proxy(), timeout=6)
+                    if info:
+                        remember_geo({'_geo': summary, '_geo_info': info})
+                        save_state()
+                        status_invalidate()
+                st = state()
+                if info:
+                    self._json({'ok': True, 'geo': st.get('exit_geo', ''), 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0)})
+                else:
+                    self._json({'ok': False, 'error': '各数据源均无响应', 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0)})
         elif p == '/api/targets':
             def _fmt_t(g):
                 return [{'name': t[0], 'url': t[1], 'core': t[2]} for t in verify_targets(g)]
@@ -4046,10 +4368,6 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if group == GROUP_G:
                         st['global_pinned'] = '' if name == GROUP_G_AUTO else name
                         st.setdefault('bad_global', {}).pop(name, None)
-                    elif group == GROUP_AI_GOOGLE:
-                        # Google / Gemini 专组是独立选择：不能写进 st['pinned']（那是 AI 主组的锁）
-                        st['google_pinned'] = '' if name in (GROUP_AI_GOOGLE_AUTO, GROUP_AUTO, GROUP_FB, GROUP_G_AUTO) else name
-                        st['bad'].pop(name, None)
                     else:
                         if name in (GROUP_AUTO, GROUP_FB, 'DIRECT'):
                             st['pinned'] = '' if name == GROUP_AUTO else name
@@ -4057,8 +4375,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                             st['pinned'] = name
                         st['bad'].pop(name, None)
                     save_state()
-                    self._json({'ok': True, 'pinned': st.get('pinned', ''), 'global_pinned': st.get('global_pinned', ''),
-                                'google_pinned': st.get('google_pinned', '')})
+                    self._json({'ok': True, 'pinned': st.get('pinned', ''), 'global_pinned': st.get('global_pinned', '')})
             elif p == '/api/pin':
                 # 手动固定：选用并立即验证
                 if not _busy('pin'):
@@ -4086,6 +4403,19 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if k in b and b[k] != c.get(k):
                         c[k] = b[k]
                         changed.append(k)
+                if 'test_timeout' in b:
+                    try:
+                        ntt = max(1000, min(int(b['test_timeout']), 20000))
+                        if ntt != c.get('test_timeout'):
+                            c['test_timeout'] = ntt
+                            changed.append('test_timeout')
+                    except Exception:
+                        pass
+                if isinstance(b.get('speed_url'), str):
+                    su = b['speed_url'].strip()
+                    if (su.startswith('http://') or su.startswith('https://')) and su != c.get('speed_url'):
+                        c['speed_url'] = su
+                        changed.append('speed_url')
                 for k in ('port', 'api_port', 'web_port'):
                     if k in b and int(b[k]) != c.get(k):
                         c[k] = int(b[k])
@@ -4251,16 +4581,15 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if grp == 'ai':
                         res = verify_via_proxy(None, timeout=18, checks=tv)
                         st['last_verify'] = verify_public(res)
-                        st['gemini_region'] = res.get('_region', '')
                         st['claude_region'] = res.get('_claude', '')
-                        st['exit_geo'] = res.get('_geo', '')
+                        remember_geo(res, st)
                     else:
                         res = verify_via_proxy(None, timeout=18, checks=tv, group='global')
                         st['global_verify'] = verify_public(res)
                         st['watch_global_ok'] = int(time.time())
                     save_state()
                     self._json({'ok': True, 'results': st.get('last_verify' if grp == 'ai' else 'global_verify'),
-                                'region': st.get('gemini_region', ''), 'geo': st.get('exit_geo', ''),
+                                'geo': st.get('exit_geo', ''),
                                 'claude': st.get('claude_region', ''), 'claude_note': res.get('_claude_note', '')})
             elif p == '/api/window':
                 # 界面窗口控制：minimize 最小化到托盘（隐藏窗口，进程/内核继续）；
@@ -4288,7 +4617,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 freed, before = clean_edge_cache()
                 self._json({'ok': True, 'freed': freed, 'before': before, 'after': max(0, before - freed)})
             elif p == '/api/speed':
-                n, kbps, ms = speed_via_proxy(SPEED_URL, max_bytes=2_000_000, timeout=15)
+                n, kbps, ms = speed_via_proxy(speed_target(), max_bytes=2_000_000, timeout=15)
                 self._json({'ok': n > 0, 'bytes': n, 'kbps': kbps, 'ms': ms})
             elif p == '/api/open':
                 what = b.get('what', 'root')
@@ -4943,37 +5272,22 @@ def watchdog(interval=None, verbose=True):
             checks_ai = verify_targets('ai')
             cidx_ai = core_indices('ai', checks_ai)
             # 轻探测：打 core 里的 204 类端点（毫秒级），节点活着就不惊动；全套验证只在疑似故障时跑
-            # （2026-12-15 主人定：面板验证不要一直跑，免得每 5 分钟都去敲 Gemini/ChatGPT 的门）
+            # （2026-12-15 主人定：面板验证不要一直跑，免得每 5 分钟都去敲各个 AI 站点的门）
             qi = next((i for i, t in enumerate(checks_ai) if '204' in t[1] or 'gstatic' in t[1]), 0)
             quick = verify_via_proxy([qi], timeout=12, checks=checks_ai)
             cnote = ''
             if quick.get(checks_ai[qi][0], (0, 0))[0]:
                 # 轻探测只证明「通网」；地区被拒 / 被 Cloudflare 拦的节点 204 也照样过，所以每轮再补一次 claude.ai 探测
-                # 2026-12-18 修：gstatic 204 通不代表 Gemini 通（AI-Google 里的 AUTO 组就是按 gstatic 选出连 Gemini 超时的节点），
-                # 这里顺手用同一个轻量 http_code 再敲一次 Gemini 端点（失败重试一次，避免偶发抖动），不通就走下面的全套复核
-                gi = gemini_index(checks_ai)
-                gquick_ok = True
-                if gi >= 0:
-                    op_g = opener_proxy()
-                    gcode = http_code(op_g, checks_ai[gi][1], 8)[0]
-                    if not gcode:
-                        gcode = http_code(op_g, checks_ai[gi][1], 15)[0]
-                    gquick_ok = bool(gcode)
-                    if not gquick_ok and verbose:
-                        print('[看门狗] 轻探测通过但 Gemini 无回包，进入全套复核…')
-                if not gquick_ok:
-                    pass   # 不复位 fails、不 continue，交给下面全套 verify 判定
-                else:
-                    cr = ''
-                    if any('claude.ai' in t[1] for t in checks_ai):
-                        cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
-                    if cr not in ('region', 'challenge'):
-                        fails = 0
-                        st = state()
-                        st['claude_region'] = cr
-                        st['watch_last_ok'] = int(time.time())
-                        save_state()
-                        continue
+                cr = ''
+                if any('claude.ai' in t[1] for t in checks_ai):
+                    cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
+                if cr not in ('region', 'challenge'):
+                    fails = 0
+                    st = state()
+                    st['claude_region'] = cr
+                    st['watch_last_ok'] = int(time.time())
+                    save_state()
+                    continue
             res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
             if node_ok_for_ai(res, checks_ai):
                 fails = 0
@@ -4981,9 +5295,8 @@ def watchdog(interval=None, verbose=True):
                 merged = dict(st.get('last_verify') or {})   # 这里只测了 core 子集：合并进旧结果，别冲掉非判定项
                 merged.update(verify_public(res))
                 st['last_verify'] = merged
-                st['gemini_region'] = res.get('_region', '')
                 st['claude_region'] = res.get('_claude', '')
-                st['exit_geo'] = res.get('_geo', '')
+                remember_geo(res, st)
                 st['watch_last_ok'] = int(time.time())
                 save_state()
                 continue
@@ -4992,7 +5305,7 @@ def watchdog(interval=None, verbose=True):
             if verbose:
                 print('[看门狗] %s 当前节点验证失败（第 %d 次）：%s%s%s' % (time.strftime('%H:%M:%S'), fails,
                       '  '.join('%s=%s' % (checks_ai[i][0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai),
-                      ('  ← 出口地区被 Gemini API 拒 %s' % (res.get('_geo') or '')) if res.get('_region') == 'region' else '',
+                      '',
                       ('  ← Claude ' + cnote) if res.get('_claude') in ('region', 'challenge') or cnote else ''))
             if fails >= 2:
                 if not _busy('watchdog'):
@@ -5420,6 +5733,16 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
     c = cfg()
     os.makedirs(WEB, exist_ok=True)
     _gui_log_setup()
+    # 上次进程若在测速途中被结束（关窗/杀进程/重启控制台），state 里的 testing 会残留为 True，
+    # 面板就会一直显示「测速中」、再点测速也被挡。启动即清一次。
+    try:
+        _st0 = state()
+        if _st0.get('testing'):
+            _st0['testing'] = False
+            save_state()
+            print('[state] 已清除上次异常退出遗留的 testing 标记')
+    except Exception:
+        pass
     # 单实例：已有可用实例则激活窗口并退出本进程，不重复打开（像 AFS）
     if elevated:
         elevated_takeover(tun_on)      # UAC 提权后的管理员实例：接管旧实例，不走单实例退出
