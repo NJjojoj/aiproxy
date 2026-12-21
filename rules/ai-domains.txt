@@ -3,7 +3,7 @@
 # 语法（每行一条，域名按后缀匹配，子域自动覆盖）：
 #   域名             → 走 AI 组（默认；AI 组=AUTO 时自动选最快节点）
 #   @DIRECT 域名     → 强制直连（国内能直连的服务，绝不出境）
-#   @AI-Google 域名  → 走 Google/Gemini 专组（默认最快，可在控制台单独锁 日本/美国/新加坡… 地区池）
+#   @AI 域名        → 走 AI 组
 #   @PROXY 域名      → 走外网通用组（Google 搜索 / YouTube / GitHub / Telegram 等）
 #
 # 重要：不在本文件里的域名一律直连（MATCH,DIRECT），国内网络不受影响。
@@ -17,6 +17,11 @@
 @DIRECT googletagmanager-cn.com
 @DIRECT www.googleapis.cn
 @DIRECT translate.googleapis.cn
+# grokai.org —— 2026-12-18 实测：独立资讯站（站方 disclaimer 明说与 xAI / Grok / X 无关），
+# 国内直连可达（Hostinger 荷兰机房，12–20s），经当前 AUTO 节点 15s 超时打不开；
+# 它不是按出口地区校验的 AI 服务，放直连最实用，开了系统代理也不至于打不开。
+# 真要它在代理里走，把它改到本文件 §xAI/Grok 段写成 grokai.org（走 AI 组）即可。
+@DIRECT grokai.org
 
 # ---- 国内大模型平台：强制直连，绝不出境（海外国际版不在此列） ----
 @DIRECT deepseek.com
@@ -28,6 +33,9 @@
 @DIRECT minimaxi.com
 @DIRECT minimax.chat
 @DIRECT minimax.cn
+# MiniMax 国际站（agent/account/platform/api.minimax.io）：Akamai 对内地出口一律 307 回 minimaxi.com，
+# 签到与登录会全挂；走 AI 组出镜才回 200。2026-12-19 14:13 实测：直连 307 / 出镜 200
+@PROXY minimax.io
 @DIRECT stepfun.com
 @DIRECT baichuan-ai.com
 @DIRECT 01.ai
@@ -57,7 +65,7 @@
 @DIRECT kimi.com
 
 # ================= Gemini / Google（专组规则已拆分） =================
-# Google / Gemini 的 @AI-Google 专组域名见同目录 google-domains.txt
+# Google / Gemini 的网页域名见同目录 google-domains.txt（已并入 @AI 组）
 # 主表只保留非 Google 的 AI 站点；两个文件按 主表 → google 表 顺序生效
 
 # ================= Google 基础设施（AI 组） =================
@@ -75,8 +83,8 @@ app-measurement.com
 crashlytics.com
 firebaseio.com
 withgoogle.com
-tensorflow.org
-kaggle.com
+@PROXY tensorflow.org
+@PROXY kaggle.com
 android.com
 chromium.org
 chrome.com
@@ -120,81 +128,81 @@ perplexity.ai
 pplx.ai
 
 # ================= 其他主流 AI 服务 =================
-mistral.ai
-lechat.io
+@PROXY mistral.ai
+@PROXY lechat.io
 meta.ai
 llama.com
 metaaiusercontent.com
 api.meta.ai
 dev.meta.ai
-groq.com
-api.groq.com
-openrouter.ai
+@PROXY groq.com
+@PROXY api.groq.com
+@PROXY openrouter.ai
 usemagpie.ai
-together.ai
-together.xyz
-fireworks.ai
-deepinfra.com
-replicate.com
-replicate.delivery
-fal.ai
-fal.run
-modal.com
-huggingface.co
-hf.co
-civitai.com
-midjourney.com
-elevenlabs.io
-suno.com
-suno.ai
-runwayml.com
-stability.ai
-stable-diffusion.art
-leonardo.ai
-luma.ai
-pika.art
-krea.ai
-ideogram.ai
-gamma.app
-notion.so
-notion.site
-character.ai
-poe.com
+@PROXY together.ai
+@PROXY together.xyz
+@PROXY fireworks.ai
+@PROXY deepinfra.com
+@PROXY replicate.com
+@PROXY replicate.delivery
+@PROXY fal.ai
+@PROXY fal.run
+@PROXY modal.com
+@PROXY huggingface.co
+@PROXY hf.co
+@PROXY civitai.com
+@PROXY midjourney.com
+@PROXY elevenlabs.io
+@PROXY suno.com
+@PROXY suno.ai
+@PROXY runwayml.com
+@PROXY stability.ai
+@PROXY stable-diffusion.art
+@PROXY leonardo.ai
+@PROXY luma.ai
+@PROXY pika.art
+@PROXY krea.ai
+@PROXY ideogram.ai
+@PROXY gamma.app
+@PROXY notion.so
+@PROXY notion.site
+@PROXY character.ai
+@PROXY poe.com
 quirion.com
-you.com
-phind.com
-devin.ai
-devin.com
-app.devin.ai
-api.devin.ai
-replit.com
-replit.dev
-v0.dev
-bolt.new
-lovable.dev
-manus.im
-monica.im
-cohere.com
-cohere.ai
+@PROXY you.com
+@PROXY phind.com
+@PROXY devin.ai
+@PROXY devin.com
+@PROXY app.devin.ai
+@PROXY api.devin.ai
+@PROXY replit.com
+@PROXY replit.dev
+@PROXY v0.dev
+@PROXY bolt.new
+@PROXY lovable.dev
+@PROXY manus.im
+@PROXY monica.im
+@PROXY cohere.com
+@PROXY cohere.ai
 
 # ================= 编程 AI / 开发工具 =================
-githubcopilot.com
-api.githubcopilot.com
-copilot-proxy.githubusercontent.com
-copilot.microsoft.com
-copilot.cloud.microsoft
-sydney.bing.com
-grazie.ai
-jetbrains.ai
-cursor.com
-cursor.sh
-api2.cursor.sh
-codeium.com
-exafunction.com
-windsurf.com
-tabnine.com
-cody.ai
-ollama.com
+@PROXY githubcopilot.com
+@PROXY api.githubcopilot.com
+@PROXY copilot-proxy.githubusercontent.com
+@PROXY copilot.microsoft.com
+@PROXY copilot.cloud.microsoft
+@PROXY sydney.bing.com
+@PROXY grazie.ai
+@PROXY jetbrains.ai
+@PROXY cursor.com
+@PROXY cursor.sh
+@PROXY api2.cursor.sh
+@PROXY codeium.com
+@PROXY exafunction.com
+@PROXY windsurf.com
+@PROXY tabnine.com
+@PROXY cody.ai
+@PROXY ollama.com
 # Simular / box：云端 AI 电脑（box.simular.ai、mcp.box.simular.ai、box-api、relay、api、platform）
 simular.ai
 # Sai API（Simular 计算机智能体 API 门户）
@@ -202,8 +210,13 @@ sai.work
 # Agents Anywhere：连接 Codex / Claude Code / DeepSeek 的远程 Agent 工作台
 agents-anywhere.com
 
-# ================= 出口地区检测（优选节点时查出口 IP 所在地，只放行这一个域名） =================
-ip-api.com
+# ================= 出口 IP 归属查询（aiproxy 控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） =================
+@PROXY ip-api.com
+@PROXY ipwho.is
+@PROXY api.ip.sb
+@PROXY free.freeipapi.com
+@PROXY ipinfo.io
+@PROXY api.ipapi.is
 
 # ---- 其他 AI 平台 ----
 agnes-ai.com
