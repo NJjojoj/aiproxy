@@ -4,7 +4,7 @@
 aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
 
 设计原则
-  1. 只给 AI / 开发者相关域名走代理，其余流量一律 DIRECT（规则末尾 MATCH,DIRECT）。
+  1. AI 域名走 AI 组、常用外网站走外网组，其余流量一律 DIRECT（规则末尾 MATCH,DIRECT）。
   2. 只监听 127.0.0.1:7898（HTTP+SOCKS5 混合端口），不设系统代理、不改 DNS、不开 TUN。
   3. 零第三方依赖：配置以 JSON 发出（mihomo 的 YAML 解析器接受 JSON），节点信息走 REST API。
   4. 自动优选：延迟测速 → 真实端点（Muse/OpenAI/Anthropic/GitHub）验证 → 固定到可用节点。
@@ -92,6 +92,11 @@ FAKE_IP_DOMAINS = ['+.muse.ai',
                    '+.openai.com', '+.chatgpt.com', '+.oaistatic.com', '+.oaiusercontent.com',
                    '+.anthropic.com', '+.claude.ai',
                    '+.gemini.google.com', '+.aistudio.google.com', '+.generativelanguage.googleapis.com']
+# 2026-12-21 DNS 优化：国内 DoH 双活（阿里 + 腾讯），直连解析 / 节点域名解析 / DNS 自检共用一份定义
+DNS_CN_DEFAULT = ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query']
+# DNS 自检代表域名：AI 登录域名应回 fake-ip（198.18.0.0/16），国内 / 普通外网应回真实 IP
+DNS_CHECK_DOMAINS = [('chatgpt.com', 'AI'), ('claude.ai', 'AI'), ('muse.ai', 'AI'),
+                     ('www.baidu.com', '国内'), ('github.com', '外网')]
 
 GROUP = 'AI'
 GROUP_AUTO = 'AUTO'
@@ -512,7 +517,7 @@ GEO_SOURCES = [
 GEO_FIELDS = ('query', 'ipVersion', 'continent', 'continentCode', 'country', 'countryCode',
               'regionName', 'regionCode', 'city', 'district', 'postal', 'latitude', 'longitude',
               'timezone', 'timezoneAbbr', 'utcOffset', 'isp', 'org', 'as', 'asFull', 'asn', 'asname',
-              'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'source', 'sourceMs')
+              'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'colo', 'source', 'sourceMs')
 GEO_REFRESH_LOCK = threading.Lock()
 
 
@@ -696,6 +701,102 @@ def exit_geo_probe(opener, timeout=8):
     return geo_probe(opener, timeout)[0]
 
 
+AI_TRACE_URL = 'https://chatgpt.com/cdn-cgi/trace'
+# 按指定 IP 查归属（AI 组出口的 IP 跟外网组不同，不能再用「查自己」的地址）
+AI_GEO_IP_SOURCES = [
+    ('ip-api', 'http://ip-api.com/json/%s?fields=status,message,continent,continentCode,country,countryCode,region,regionCode,regionName,city,district,zip,lat,lon,timezone,offset,currency,isp,org,as,asname,reverse,mobile,proxy,hosting,query'),
+    ('ipwho.is', 'https://ipwho.is/%s'),
+    ('ip.sb', 'https://api.ip.sb/geoip/%s'),
+    ('ipapi.is', 'https://api.ipapi.is/?q=%s'),
+    ('ipinfo.io', 'https://ipinfo.io/%s/json'),
+]
+
+
+def ai_exit_probe(opener, timeout=8):
+    """AI 组出口探测：经 AI 组访问 chatgpt.com 的 trace（AI 网站实际看到的出口），
+    再拿这个 IP 查归属。返回 (摘要, info)；失败返回 ('', {})，不覆盖上次结果。"""
+    info = {}
+    try:
+        stc, _ms0, body = http_code_body(opener, AI_TRACE_URL, timeout=timeout)
+        m = re.search(r'^ip=([0-9a-fA-F.:]+)\s*$', body or '', re.M)
+        if stc != 200 or not m:
+            return '', {}
+        info['query'] = m.group(1)
+        m = re.search(r'^colo=([A-Za-z0-9]+)\s*$', body or '', re.M)
+        if m:
+            info['colo'] = m.group(1).upper()
+    except Exception:
+        return '', {}
+    ip = info['query']
+    try:
+        deadline = time.time() + max(timeout, 1) * 2
+        for name, tpl in AI_GEO_IP_SOURCES:
+            if time.time() > deadline:
+                break
+            try:
+                t0 = time.time()
+                code, ms, text = http_code_body(opener, tpl % ip, timeout=timeout)
+                if code != 200:
+                    continue
+                g = _geo_norm(GEO_PARSERS[name](json.loads(text)), name, ms)
+                if g.get('query') == ip and (g.get('countryCode') or g.get('isp') or g.get('org')):
+                    g['colo'] = info.get('colo', '')
+                    info = g
+                    break
+            except Exception:
+                continue
+    except Exception:
+        pass
+    cc = info.get('countryCode', '')
+    label = cc or ip
+    extra = info.get('city') or info.get('isp') or info.get('org') or '归属未取到'
+    return ('AI 出口 %s（%s）' % (label, extra)), info
+
+
+def remember_ai_geo(res, st=None):
+    """把 AI 组出口写进 state；这次没探到就保留上次结果，不覆盖成空。"""
+    try:
+        st = st if st is not None else state()
+        gi = res.get('_ai_geo_info') or {}
+        if isinstance(gi, dict) and gi.get('query'):
+            st['ai_geo_info'] = {k: _geo_str(gi.get(k)) for k in GEO_FIELDS if k in gi}
+            st['ai_geo_time'] = int(time.time())
+            st['ai_exit_geo'] = res.get('_ai_geo', '')
+    except Exception:
+        pass
+
+
+_AI_GEO_THROTTLE = {'t': 0.0}
+
+
+def refresh_ai_geo_bg():
+    """后台刷新 AI 组出口（过期 / 切节点时调用），不阻塞接口；20 秒内最多起一次。"""
+    now_t = time.time()
+    if now_t - _AI_GEO_THROTTLE.get('t', 0.0) < 20:
+        return False
+    _AI_GEO_THROTTLE['t'] = now_t
+
+    def run():
+        try:
+            summary, info = ai_exit_probe(opener_proxy(), timeout=6)
+            if not info:
+                return
+            node = ''
+            try:
+                node = api('GET', '/proxies/%s' % q(GROUP), timeout=3).get('now', '')
+            except Exception:
+                node = ''
+            st = state()
+            remember_ai_geo({'_ai_geo': summary, '_ai_geo_info': info}, st)
+            if node:
+                st['ai_geo_node'] = node
+            save_state()
+            status_invalidate()
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
 def remember_geo(res, st=None):
     """把一次验证顺带拿到的出口归属写进 state；这次没探到就保留上次结果，不覆盖成空。"""
     try:
@@ -806,6 +907,79 @@ def api(method, path, body=None, timeout=15):
             return {'error': e.code}
     except Exception as e:
         return {'error': str(e)}
+
+
+def _dns_udp_a(name, server, port, timeout=4.0):
+    """向内核 DNS 监听口发一条原始 A 记录查询（UDP），返回 (rcode, [ip...])。不依赖 dnspython。"""
+    import struct, random
+    tid = random.randint(0, 65535)
+    hdr = struct.pack('!HHHHHH', tid, 0x0100, 1, 0, 0, 0)
+    qn = b''.join(bytes([len(p)]) + p.encode('ascii') for p in name.strip('.').split('.')) + b'\x00'
+    pkt = hdr + qn + struct.pack('!HH', 1, 1)
+    sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sk.settimeout(timeout)
+    try:
+        sk.sendto(pkt, (server, port))
+        data, _ = sk.recvfrom(4096)
+    finally:
+        sk.close()
+    if len(data) < 12:
+        return -1, []
+    _id, flags, qd, an, _ns, _ar = struct.unpack('!HHHHHH', data[:12])
+    rcode = flags & 0x0F
+    off = 12
+    for _ in range(qd):                      # 跳过问题段（处理压缩指针）
+        while True:
+            if off >= len(data):
+                return rcode, []
+            ln = data[off]
+            if ln == 0:
+                off += 1
+                break
+            if ln & 0xC0 == 0xC0:
+                off += 2
+                break
+            off += ln + 1
+        off += 4
+    ips = []
+    for _ in range(an):
+        while True:                          # 跳过 owner name
+            if off >= len(data):
+                return rcode, ips
+            ln = data[off]
+            if ln == 0:
+                off += 1
+                break
+            if ln & 0xC0 == 0xC0:
+                off += 2
+                break
+            off += ln + 1
+        if off + 10 > len(data):
+            break
+        rtype, _rclass, _ttl, rdlen = struct.unpack('!HHIH', data[off:off + 10])
+        off += 10
+        rdata = data[off:off + rdlen]
+        off += rdlen
+        if rtype == 1 and rdlen == 4:
+            ips.append(socket.inet_ntoa(rdata))
+    return rcode, ips
+
+
+def dns_check():
+    """DNS 自检（2026-12-21 改）：直接向内核 DNS 监听口（127.0.0.1:api_port+1）发 UDP A 查询。
+    不用控制器 /dns/query —— 那个接口绕开 fake-ip 池、永远回真实 IP，验证不了假 IP。
+    预期：白名单里的 AI 域名回 198.18.x.x（fake-ip 生效），其余回真实 IP。"""
+    c = cfg()
+    host, port = '127.0.0.1', int(c['api_port']) + 1
+    out = []
+    for name, tag in DNS_CHECK_DOMAINS:
+        try:
+            rcode, ips = _dns_udp_a(name, host, port, timeout=4.0)
+        except Exception:
+            rcode, ips = -1, []
+        fake = bool(ips) and all(ip.startswith('198.18.') or ip.startswith('198.19.') for ip in ips)
+        out.append({'name': name, 'tag': tag, 'ips': ips[:4], 'fake': fake, 'ok': bool(ips), 'rcode': rcode})
+    return {'ok': any(x['ok'] for x in out), 'port': port, 'items': out}
 
 
 def q(s):
@@ -2581,8 +2755,15 @@ def build_core_config():
         'fake-ip-filter-mode': 'whitelist',   # 白名单：只有 fake-ip-filter 里的域名用假 IP
         'fake-ip-filter': FAKE_IP_AI,
         'default-nameserver': ['223.5.5.5', '119.29.29.29'],
-        'nameserver': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
-        'proxy-server-nameserver': ['https://dns.alidns.com/dns-query'],
+        # 2026-12-21 DNS 优化（mihomo wiki「DNS 配置」）：
+        #   nameserver            通用解析：国内 DoH 双活，直连快、不污染
+        #   direct-nameserver     直连出口域名专用解析（与通用同一组国内 DoH）
+        #   proxy-server-nameserver 只解析节点服务器域名（直连，避免鸡生蛋），由单点改双活
+        #   respect-rules         DNS 上游连接本身也按规则路由：国内 DoH 命中 MATCH,DIRECT 直连
+        'nameserver': list(DNS_CN_DEFAULT),
+        'direct-nameserver': list(DNS_CN_DEFAULT),
+        'proxy-server-nameserver': list(DNS_CN_DEFAULT),
+        'respect-rules': True,
         'use-hosts': True,
         'use-system-hosts': True,
     }
@@ -2755,6 +2936,9 @@ def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai'):
             results[label] = http_code(op, url, max(timeout, 25))
     # 顺手记一次出口地区（只给控制台显示，不参与判定）
     results['_geo'], results['_geo_info'] = geo_probe(op, timeout)
+    if group == 'ai':
+        # AI 组出口另探一次：AI 站点走 AI 组，跟外网组的出口不是同一个
+        results['_ai_geo'], results['_ai_geo_info'] = ai_exit_probe(op, timeout)
     # AI 组里带 Claude 目标时，用浏览器指纹头重探一次：地区被拒 / CF 拦截的节点不能用（403 不算「有回包」）。
     # 注意遍历完整 checks 而不是 idx：Claude 默认是 core=false，idx 里没有它，但判定仍要看它。
     if group == 'ai':
@@ -2867,6 +3051,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     st['last_verify'] = verify_public(full)
     st['claude_region'] = full.get('_claude', '')
     remember_geo(full, st)
+    remember_ai_geo(full, st)
     st['pinned'] = chosen['name']
     st['backup'] = [n['name'] for n in passed[1:4]]
     save_state()
@@ -3166,6 +3351,9 @@ def cmd_select(name, group=None):
     res = verify_via_proxy(core_indices('ai', tv_a), timeout=12, checks=tv_a)
     print('已固定：' + '%s   %s' % (name, '  '.join('%s=%s' % (tv_a[i][0].split(' ')[0], res.get(tv_a[i][0], (0, 0))[0]) for i in core_indices('ai', tv_a))))
     print('出口地区：%s' % (res.get('_geo') or ''))
+    _st_ai = state()
+    remember_ai_geo(res, _st_ai)
+    save_state()
     if '_claude' in res:
         print('Claude 网页可用性：%s %s' % (CLAUDE_TEXT.get(res.get('_claude', ''), res.get('_claude')), res.get('_claude_note') or ''))
     return True
@@ -3645,6 +3833,9 @@ def status_payload(fresh=False):
                         'down_total': int(cc.get('downloadTotal') or 0), 'mem': int(cc.get('memory') or 0)}
         except Exception:
             pass
+    if running and time.time() - int(st.get('ai_geo_time') or 0) > 300:
+        # AI 组出口超过 5 分钟没刷新：后台补探一次，不阻塞这次状态返回
+        refresh_ai_geo_bg()
     out = {
         'running': running, 'version': v.get('version', ''), 'pid': read_pid() if running else 0,
         'traffic_stats': traf,
@@ -3661,13 +3852,15 @@ def status_payload(fresh=False):
         'last_verify': {k: list(v) for k, v in (st.get('last_verify') or {}).items()},
         'claude_region': st.get('claude_region', ''),
         'exit_geo': st.get('exit_geo', ''),
+        'ai_geo_info': st.get('ai_geo_info') or {}, 'ai_geo_time': st.get('ai_geo_time', 0), 'ai_exit_geo': st.get('ai_exit_geo', ''), 'ai_geo_node': st.get('ai_geo_node', ''),
         'testing': bool(st.get('testing')), 'last_test': st.get('last_test', 0),
         'mode': mode, 'busy': BUSY['op'], 'uptime': uptime,
         'sysproxy': {'enabled': en, 'server': sv, 'owner': owner, 'mine': sv == mine, 'recorded': st.get('sysproxy') or 'off'},
         'tun': {'enabled': bool(c.get('tun_enabled')), 'stack': c.get('tun_stack') or 'system',
                 'active': bool(c.get('tun_enabled') and running and is_running_as_admin())},
         'dns': {'nameserver': c.get('dns_nameserver') or [], 'fake_ip': bool(c.get('dns_fake_ip')),
-                'fake_ip_domains': FAKE_IP_DOMAINS},
+                'fake_ip_domains': FAKE_IP_DOMAINS, 'default_nameserver': DNS_CN_DEFAULT,
+                'respect_rules': True},
         'watch_interval': int(c.get('watch_interval', 300)),
         'watchdog_ok': st.get('watch_last_ok', 0), 'watchdog_bad': st.get('bad', {}),
         'autostart': autostart_enabled(), 'theme': c.get('theme', 'system'),
@@ -4064,6 +4257,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send(pac_text().encode('utf-8'), 'application/x-ns-proxy-autoconfig')
         elif p == '/api/status':
             self._json(status_payload())
+        elif p == '/api/dns-check':
+            self._json(dns_check())
         elif p == '/api/env':
             self._json(env_payload())
         elif p == '/api/nodes':
@@ -4159,6 +4354,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     st['last_test'] = int(time.time())
                     st['claude_region'] = res.get('_claude', '')
                     remember_geo(res, st)
+                    remember_ai_geo(res, st)
                     save_state()
                     self._json({'results': st['last_verify'], 'geo': st['exit_geo'],
                                 'claude': st.get('claude_region', ''), 'claude_note': res.get('_claude_note', '')})
@@ -4168,14 +4364,20 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             else:
                 # 只刷新出口 IP 归属（控制台「IP 信息 → 刷新」）：不跑节点验证、不换节点、不动固定节点
                 with GEO_REFRESH_LOCK:
-                    summary, info = geo_probe(opener_proxy(), timeout=6)
+                    _op = opener_proxy()
+                    summary, info = geo_probe(_op, timeout=6)
                     if info:
                         remember_geo({'_geo': summary, '_geo_info': info})
+                    # AI 组出口单独探一次（AI 站点走 AI 组，出口跟外网组不是一个）
+                    ai_summary, ai_info = ai_exit_probe(_op, timeout=6)
+                    if ai_info:
+                        remember_ai_geo({'_ai_geo': ai_summary, '_ai_geo_info': ai_info})
+                    if info or ai_info:
                         save_state()
                         status_invalidate()
                 st = state()
                 if info:
-                    self._json({'ok': True, 'geo': st.get('exit_geo', ''), 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0)})
+                    self._json({'ok': True, 'geo': st.get('exit_geo', ''), 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0), 'ai_exit_geo': st.get('ai_exit_geo', ''), 'ai_geo_info': st.get('ai_geo_info', {}), 'ai_geo_time': st.get('ai_geo_time', 0)})
                 else:
                     self._json({'ok': False, 'error': '各数据源均无响应', 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0)})
         elif p == '/api/targets':
@@ -4585,6 +4787,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         st['last_verify'] = verify_public(res)
                         st['claude_region'] = res.get('_claude', '')
                         remember_geo(res, st)
+                        remember_ai_geo(res, st)
                     else:
                         res = verify_via_proxy(None, timeout=18, checks=tv, group='global')
                         st['global_verify'] = verify_public(res)
@@ -5288,6 +5491,7 @@ def watchdog(interval=None, verbose=True):
                     st = state()
                     st['claude_region'] = cr
                     st['watch_last_ok'] = int(time.time())
+                    remember_ai_geo(quick, st)
                     save_state()
                     continue
             res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
@@ -5299,6 +5503,7 @@ def watchdog(interval=None, verbose=True):
                 st['last_verify'] = merged
                 st['claude_region'] = res.get('_claude', '')
                 remember_geo(res, st)
+                remember_ai_geo(res, st)
                 st['watch_last_ok'] = int(time.time())
                 save_state()
                 continue

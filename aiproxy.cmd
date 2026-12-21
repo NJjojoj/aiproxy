@@ -22,8 +22,14 @@ if not defined PY (
   exit /b 1
 )
 if "%~1"=="" (
+  rem 2026-12-18：双击无参数 = 直接起主程序 runtime\webview\aiproxy.exe（WebView2 宿主），
+  rem 它自己拉起后端 runtime\aiproxy-core.exe，全程没有 cmd/黑框；下面保留老回退链路。
+  if exist "%~dp0runtime\webview\aiproxy.exe" (
+    start "" "%~dp0runtime\webview\aiproxy.exe"
+    exit /b 0
+  )
   set "PYW="
-  if exist "%~dp0runtime\aiproxy.exe" set "PYW="%~dp0runtime\aiproxy.exe""
+  if exist "%~dp0runtime\aiproxy-core.exe" set "PYW="%~dp0runtime\aiproxy-core.exe""
   if not defined PYW if exist "%~dp0runtime\pythonw.exe" set "PYW="%~dp0runtime\pythonw.exe""
   if defined AIPROXY_PYTHON set "PYW="%AIPROXY_PYTHON%""
   if not defined PYW set "PYW=%PY%"

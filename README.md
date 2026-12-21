@@ -34,7 +34,9 @@
 - **地区池分组**：按国家 / 地区拆分 url-test 池，Google / Gemini 走独立专组，可单独锁地区池。
 - **规则热重载**：`rules/` 两张域名表可在控制台编辑，`reload` 热生效，不换节点、不断连接。
 - **订阅与自建节点**：支持订阅链接 / 本地 YAML；支持粘贴 `ss / vmess / vless / trojan / hysteria2` 分享链接作为自建节点，自建节点优先入选。
-- **Web 控制台**：首页 / 代理 / 连接 / 规则 / 订阅 / 日志 / 设置，带离线兜底面板、日志级别筛选、连接排序、流量曲线。
+- **Web 控制台**：首页 / 代理 / 订阅 / 连接 / 规则 / 日志 / 测试 / 设置，带离线兜底面板、日志级别筛选、连接排序、流量曲线。
+  - **首页仪表盘**（2026-12-20 起，按 Clash Verge 首页组织）：流量统计（累计上下行 / 活动连接 / 内存）、网站测试（AI 与外网通用站可达概览）、IP 信息（出口 IP 归属，多源回退 ip-api 主源 + ipwho.is / ip.sb / freeipapi / ipapi.is / ipinfo.io）、内核信息、系统信息，下接快速开关与接入方式。
+  - **测试页**：AI 可用性验证、外网通用站验证（含优先项、黑名单、目标增删）、节点延迟测试（测全部延迟 / 智能优选）、出口地区粗判，均从首页迁入独立页面。
 - **程序自更新**：读取根目录 `latest.json` 检查版本，下载更新包覆盖程序文件并自动备份旧版。
 
 ## 前置要求
@@ -157,7 +159,7 @@ aiproxy/
 
 | 项目 | 借鉴点 | 未采用的原因 |
 | --- | --- | --- |
-| [clash-verge-rev/clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) | 订阅管理、规则可编辑、节点选用的交互，以及控制台布局与视觉 | 面向全局翻墙、默认开系统代理 / TUN，取向与「不影响国内网络」相反，未采用其默认行为 |
+| [clash-verge-rev/clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) | 订阅管理、规则可编辑、节点选用的交互，以及控制台布局与视觉；首页仪表盘借鉴其卡片划分：流量统计 / 网站测试 / IP 信息 / 内核信息 / 系统信息（验证细节另立「测试」页） | 面向全局翻墙、默认开系统代理 / TUN，取向与「不影响国内网络」相反，未采用其默认行为 |
 | [2dust/v2rayN](https://github.com/2dust/v2rayN) | 分流规则独立成文件、可编辑 | 其 GUI 重、多内核，本工具只要 mihomo 单内核 |
 | [chen08209/FlClash](https://github.com/chen08209/FlClash) | 轻量、单目录可搬迁 | 未引入 Flutter 运行时 |
 | [mihomo-party-org/mihomo-party](https://github.com/mihomo-party-org/mihomo-party) | 同类 mihomo GUI 参考 | 同上，未采用其 Electron 重实现 |
