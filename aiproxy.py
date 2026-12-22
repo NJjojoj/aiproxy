@@ -671,6 +671,33 @@ def _geo_norm(info, source, ms):
     return info
 
 
+def merge_geo_info(old, new):
+    """Merge one probe into stored IP details without blanking known fields."""
+    old = old if isinstance(old, dict) else {}
+    new = new if isinstance(new, dict) else {}
+    old_q = _geo_str(old.get('query'))
+    new_q = _geo_str(new.get('query'))
+    merged = {}
+    if new_q and old_q == new_q:
+        for k in GEO_FIELDS:
+            v = _geo_str(old.get(k))
+            if v:
+                merged[k] = v
+    for k in GEO_FIELDS:
+        v = _geo_str(new.get(k))
+        if v:
+            merged[k] = v
+    return merged
+
+
+def geo_info_incomplete(info):
+    """Whether the response has no usable country/network details at all."""
+    info = info if isinstance(info, dict) else {}
+    has_country = bool(info.get('countryCode') or info.get('country'))
+    has_detail = bool(info.get('city') or info.get('regionName') or info.get('isp') or info.get('org'))
+    return not (_geo_str(info.get('query')) and has_country and has_detail)
+
+
 def geo_probe(opener, timeout=8):
     """读一次出口 IP 的归属信息：按 GEO_SOURCES 顺序回退，第一个成功的为准。
     仅用于控制台展示（不参与节点判定）。返回 (文字摘要, 结构化信息)；全部失败返回 ('', {})。
@@ -759,9 +786,20 @@ def remember_ai_geo(res, st=None):
         st = st if st is not None else state()
         gi = res.get('_ai_geo_info') or {}
         if isinstance(gi, dict) and gi.get('query'):
-            st['ai_geo_info'] = {k: _geo_str(gi.get(k)) for k in GEO_FIELDS if k in gi}
+            st['ai_geo_info'] = merge_geo_info(st.get('ai_geo_info'), gi)
             st['ai_geo_time'] = int(time.time())
-            st['ai_exit_geo'] = res.get('_ai_geo', '')
+            info = st['ai_geo_info']
+            label = info.get('countryCode') or info.get('query')
+            extra = info.get('city') or info.get('isp') or info.get('org') or '归属未取到'
+            st['ai_exit_geo'] = ('AI 出口 %s（%s）' % (label, extra)) if label else res.get('_ai_geo', '')
+            # 2026-12-22：手动切节点后的完整验证也走这里；同步当前 AI.now，
+            # 否则 ai_geo_time 很新时状态接口不会触发后台刷新，界面会长期显示旧节点名。
+            try:
+                node = api('GET', '/proxies/%s' % q(GROUP), timeout=3).get('now', '')
+                if node:
+                    st['ai_geo_node'] = node
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -769,10 +807,10 @@ def remember_ai_geo(res, st=None):
 _AI_GEO_THROTTLE = {'t': 0.0}
 
 
-def refresh_ai_geo_bg():
-    """后台刷新 AI 组出口（过期 / 切节点时调用），不阻塞接口；20 秒内最多起一次。"""
+def refresh_ai_geo_bg(min_interval=20):
+    """后台刷新 AI 组出口（过期 / 切节点时调用），不阻塞接口。"""
     now_t = time.time()
-    if now_t - _AI_GEO_THROTTLE.get('t', 0.0) < 20:
+    if now_t - _AI_GEO_THROTTLE.get('t', 0.0) < min_interval:
         return False
     _AI_GEO_THROTTLE['t'] = now_t
 
@@ -803,7 +841,7 @@ def remember_geo(res, st=None):
         st = st if st is not None else state()
         gi = res.get('_geo_info') or {}
         if isinstance(gi, dict) and gi.get('query'):
-            st['geo_info'] = {k: _geo_str(gi.get(k)) for k in GEO_FIELDS}
+            st['geo_info'] = merge_geo_info(st.get('geo_info'), gi)
             st['geo_time'] = int(time.time())
         if res.get('_geo'):
             st['exit_geo'] = res.get('_geo')
@@ -2675,7 +2713,10 @@ def build_core_config():
         pool_groups.append({
             'name': gname, 'type': 'url-test', 'use': names, 'filter': pat,
             'url': c['test_url'], 'interval': 300, 'tolerance': 80, 'lazy': True,
-            **({'exclude-filter': region} if region else {}),
+            # 2026-12-22 修复：地区池组不再套全局 exclude-filter。
+            # 原来 exclude_regions=HK 时，AI-HK 组的 filter=HK 与 exclude-filter=HK 互相抵消，
+            # 导致该组只剩 COMPATIBLE 的空组、永远选不了节点。exclude_regions 的语义是
+            # 「AI 主组/AUTO/FALLBACK 自动优选时排除该地区」，不该连手动指定的地区池一起清空。
         })
     groups = [
         {'name': GROUP, 'type': 'select', 'proxies': custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO, GROUP_G_FB, GROUP_G, 'DIRECT'] + [g['name'] for g in pool_groups], 'use': names, **ai_extra},
@@ -3833,9 +3874,11 @@ def status_payload(fresh=False):
                         'down_total': int(cc.get('downloadTotal') or 0), 'mem': int(cc.get('memory') or 0)}
         except Exception:
             pass
-    if running and time.time() - int(st.get('ai_geo_time') or 0) > 300:
-        # AI 组出口超过 5 分钟没刷新：后台补探一次，不阻塞这次状态返回
-        refresh_ai_geo_bg()
+    ai_geo_info = st.get('ai_geo_info') or {}
+    ai_geo_stale = time.time() - int(st.get('ai_geo_time') or 0) > 300
+    if running and (ai_geo_stale or geo_info_incomplete(ai_geo_info)):
+        # 过期或只剩 IP/colo 时后台补探；归属不全时把重试限为 120 秒一次。
+        refresh_ai_geo_bg(120 if geo_info_incomplete(ai_geo_info) else 20)
     out = {
         'running': running, 'version': v.get('version', ''), 'pid': read_pid() if running else 0,
         'traffic_stats': traf,
@@ -4376,7 +4419,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         save_state()
                         status_invalidate()
                 st = state()
-                if info:
+                if info or ai_info:
                     self._json({'ok': True, 'geo': st.get('exit_geo', ''), 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0), 'ai_exit_geo': st.get('ai_exit_geo', ''), 'ai_geo_info': st.get('ai_geo_info', {}), 'ai_geo_time': st.get('ai_geo_time', 0)})
                 else:
                     self._json({'ok': False, 'error': '各数据源均无响应', 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0)})
@@ -5782,6 +5825,15 @@ def _gui_log_setup():
     os.makedirs(LOGS, exist_ok=True)
     out_p = os.path.join(LOGS, 'gui.out.log')
     err_p = os.path.join(LOGS, 'gui.err.log')
+    # 2026-12-22 加：gui.out.log 轮转，超过 5MB 滚到 .old，与 mihomo.log 对齐，避免只增不减。
+    try:
+        if os.path.exists(out_p) and os.path.getsize(out_p) > 5 * 1024 * 1024:
+            old_p = out_p + '.old'
+            if os.path.exists(old_p):
+                os.remove(old_p)
+            os.replace(out_p, old_p)
+    except Exception:
+        pass
 
     def ok(stream):
         try:
