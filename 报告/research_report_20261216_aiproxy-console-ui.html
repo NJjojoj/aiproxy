@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="technical">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>aiproxy 代理控制台前端改造：技术评估与交付总结 | Deep Research Report</title>
+  <style>
+    :root {
+      --ink: #18212f;
+      --muted: #5d6878;
+      --navy: #12324a;
+      --accent: #16708f;
+      --accent-soft: #eaf4f7;
+      --paper: #ffffff;
+      --canvas: #f2f4f6;
+      --line: #dce2e7;
+      --line-strong: #b9c4cd;
+      --radius: 12px;
+      --measure: 78ch;
+      --link: #0d6687;
+      --link-hover: #084a63;
+      --header-detail: #6fb4c9;
+      --header-muted: #9fd0df;
+      --summary-bg: linear-gradient(135deg, #edf6f8 0%, #f8fbfc 100%);
+      --summary-border: #cfe2e8;
+      --quote-bg: #f6f8f9;
+      --table-stripe: #f7f9fa;
+      --footer-bg: #edf1f3;
+      --title-font: ui-serif, Georgia, "Noto Serif CJK SC", "Songti SC", serif;
+    }
+
+    html[data-theme="editorial"] {
+      --ink: #29251f;
+      --muted: #746b5d;
+      --navy: #202a36;
+      --accent: #a87925;
+      --accent-soft: #f7efdf;
+      --canvas: #eeeae2;
+      --line: #ddd5c7;
+      --line-strong: #c6bba9;
+      --link: #805b1d;
+      --link-hover: #5f4212;
+      --header-detail: #d0a750;
+      --header-muted: #ddc58f;
+      --summary-bg: linear-gradient(135deg, #f7f0e3 0%, #fffdfa 100%);
+      --summary-border: #dfcda8;
+      --quote-bg: #f8f4ec;
+      --table-stripe: #faf7f1;
+      --footer-bg: #e9e3d8;
+    }
+
+    html[data-theme="analytical"] {
+      --ink: #172033;
+      --muted: #59657a;
+      --navy: #071b38;
+      --accent: #1768ac;
+      --accent-soft: #e7f1fa;
+      --canvas: #edf1f5;
+      --line: #d5dde6;
+      --line-strong: #aebccc;
+      --link: #0b5f9e;
+      --link-hover: #084674;
+      --header-detail: #55a8e0;
+      --header-muted: #9bcceb;
+      --summary-bg: linear-gradient(135deg, #eaf3fa 0%, #f9fbfd 100%);
+      --summary-border: #c4d9e8;
+      --quote-bg: #f3f6f9;
+      --table-stripe: #f3f6f9;
+      --footer-bg: #e6ebf0;
+      --radius: 7px;
+    }
+
+    html[data-theme="technical"] {
+      --ink: #17252d;
+      --muted: #566a73;
+      --navy: #102d34;
+      --accent: #008b82;
+      --accent-soft: #e1f4f1;
+      --canvas: #eaf0ef;
+      --line: #d0ddda;
+      --line-strong: #a8bdb8;
+      --link: #007269;
+      --link-hover: #00554f;
+      --header-detail: #50c2b8;
+      --header-muted: #9bd8d2;
+      --summary-bg: linear-gradient(135deg, #e4f3f1 0%, #f8fbfa 100%);
+      --summary-border: #bddbd6;
+      --quote-bg: #f1f7f6;
+      --table-stripe: #f2f7f6;
+      --footer-bg: #e2ecea;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--canvas);
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--canvas);
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.72;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--link);
+      text-decoration-thickness: 1px;
+      text-underline-offset: 0.16em;
+      overflow-wrap: anywhere;
+    }
+
+    a:hover { color: var(--link-hover); }
+    a:focus-visible { outline: 3px solid rgba(22, 112, 143, 0.3); outline-offset: 3px; }
+
+    .report-shell {
+      width: min(100% - 40px, 1040px);
+      margin: 32px auto 56px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      box-shadow: 0 18px 55px rgba(25, 42, 58, 0.09);
+      overflow: hidden;
+    }
+
+    .report-header {
+      position: relative;
+      padding: 48px clamp(28px, 6vw, 72px) 42px;
+      color: #f7fbfd;
+      background: var(--navy);
+      border-bottom: 5px solid var(--accent);
+    }
+
+    .report-header::after {
+      content: "";
+      position: absolute;
+      right: clamp(24px, 6vw, 72px);
+      bottom: 0;
+      width: min(28vw, 220px);
+      height: 5px;
+      background: var(--header-detail);
+    }
+
+    .eyebrow {
+      margin: 0 0 12px;
+      color: var(--header-muted);
+      font-size: 0.76rem;
+      font-weight: 750;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+    }
+
+    .report-header h1 {
+      max-width: 22ch;
+      margin: 0;
+      font-family: var(--title-font);
+      font-size: clamp(2rem, 5vw, 3.65rem);
+      font-weight: 650;
+      line-height: 1.1;
+      letter-spacing: -0.035em;
+      text-wrap: balance;
+    }
+
+    .report-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 22px;
+      margin-top: 24px;
+      color: #cadce4;
+      font-size: 0.86rem;
+    }
+
+    .report-meta span + span::before {
+      content: "";
+      display: inline-block;
+      width: 4px;
+      height: 4px;
+      margin: 0 12px 2px 0;
+      border-radius: 50%;
+      background: var(--header-detail);
+    }
+
+    .report-content {
+      padding: 18px clamp(24px, 6vw, 72px) 64px;
+    }
+
+    .section {
+      max-width: var(--measure);
+      margin: 0 auto;
+      padding-top: 34px;
+    }
+
+    .section + .section {
+      margin-top: 18px;
+      border-top: 1px solid var(--line);
+    }
+
+    .section-title {
+      margin: 0 0 22px;
+      color: var(--navy);
+      font-family: var(--title-font);
+      font-size: clamp(1.55rem, 3vw, 2.1rem);
+      font-weight: 680;
+      line-height: 1.25;
+      letter-spacing: -0.018em;
+      text-wrap: balance;
+    }
+
+    .subsection-title {
+      margin: 28px 0 10px;
+      color: #203b50;
+      font-size: 1.16rem;
+      line-height: 1.4;
+    }
+
+    .subsubsection-title {
+      margin: 22px 0 8px;
+      color: #334b5d;
+      font-size: 1rem;
+      line-height: 1.45;
+    }
+
+    p { margin: 0 0 1em; }
+    strong { color: #142b3d; font-weight: 720; }
+
+    .executive-summary {
+      max-width: calc(var(--measure) + 4ch);
+      margin-top: 26px;
+      padding: 30px clamp(22px, 4vw, 38px) 24px;
+      background: var(--summary-bg);
+      border: 1px solid var(--summary-border);
+      border-top: 4px solid var(--accent);
+      border-radius: var(--radius);
+    }
+
+    .executive-summary .section-title { font-size: clamp(1.45rem, 3vw, 1.9rem); }
+
+    ul, ol {
+      margin: 0.8em 0 1.25em;
+      padding-left: 1.35em;
+    }
+
+    li { margin: 0.35em 0; padding-left: 0.25em; }
+    li::marker { color: var(--accent); font-weight: 700; }
+
+    blockquote {
+      margin: 22px 0;
+      padding: 16px 20px;
+      color: #334b5d;
+      background: var(--quote-bg);
+      border-left: 4px solid var(--accent);
+    }
+
+    code {
+      padding: 0.12em 0.34em;
+      color: #713f12;
+      background: #fff7df;
+      border: 1px solid #f0dfaa;
+      border-radius: 4px;
+      font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      font-size: 0.88em;
+      overflow-wrap: anywhere;
+    }
+
+    pre {
+      max-width: 100%;
+      margin: 20px 0;
+      padding: 18px;
+      overflow: auto;
+      color: #e9f2f6;
+      background: #152936;
+      border-radius: 8px;
+    }
+
+    pre code { padding: 0; color: inherit; background: transparent; border: 0; }
+
+    .section-divider {
+      width: 52px;
+      margin: 28px 0;
+      border: 0;
+      border-top: 3px solid #b6d5df;
+    }
+
+    .citation {
+      display: inline-block;
+      min-width: 1.55em;
+      margin: 0 0.06em;
+      padding: 0 0.3em;
+      color: #0b607e;
+      background: var(--accent-soft);
+      border-radius: 4px;
+      font-size: 0.82em;
+      font-weight: 750;
+      line-height: 1.55;
+      text-decoration: none;
+    }
+
+    .table-wrap {
+      width: 100%;
+      max-width: 100%;
+      margin: 24px 0 28px;
+      overflow-x: auto;
+      border: 1px solid var(--line-strong);
+      border-radius: 9px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .data-table {
+      width: 100%;
+      min-width: 620px;
+      border-collapse: collapse;
+      background: #fff;
+      font-size: 0.88rem;
+      line-height: 1.5;
+    }
+
+    .data-table th {
+      padding: 12px 14px;
+      color: #f7fbfd;
+      background: var(--navy);
+      font-size: 0.78rem;
+      font-weight: 720;
+      letter-spacing: 0.025em;
+      text-align: left;
+      vertical-align: bottom;
+    }
+
+    .data-table td {
+      padding: 12px 14px;
+      border-top: 1px solid var(--line);
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+
+    .data-table tbody tr:nth-child(even) { background: var(--table-stripe); }
+
+    .bibliography {
+      max-width: calc(var(--measure) + 4ch);
+      margin-top: 42px;
+      padding: 34px clamp(22px, 4vw, 38px);
+      background: var(--table-stripe);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+    }
+
+    .bibliography + .section { margin-top: 36px; }
+
+    .bib-entry {
+      display: grid;
+      grid-template-columns: 2.8em minmax(0, 1fr);
+      gap: 8px;
+      padding: 13px 0;
+      border-top: 1px solid var(--line);
+      font-size: 0.9rem;
+      line-height: 1.55;
+    }
+
+    .bib-entry:first-of-type { border-top: 0; }
+    .bib-number { color: var(--accent); font-weight: 760; }
+    .bib-text { min-width: 0; overflow-wrap: anywhere; }
+
+    .report-footer {
+      padding: 18px clamp(24px, 6vw, 72px);
+      color: var(--muted);
+      background: var(--footer-bg);
+      border-top: 1px solid var(--line);
+      font-size: 0.78rem;
+    }
+
+    @media (max-width: 640px) {
+      body { font-size: 16px; }
+      .report-shell { width: 100%; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+      .report-header { padding: 34px 20px 30px; }
+      .report-content { padding: 10px 18px 44px; }
+      .section { padding-top: 28px; }
+      .executive-summary, .bibliography { padding: 24px 18px 20px; border-radius: 9px; }
+      .report-meta { display: grid; gap: 4px; }
+      .report-meta span + span::before { display: none; }
+      .data-table { min-width: 560px; }
+      .bib-entry { grid-template-columns: 2.4em minmax(0, 1fr); }
+    }
+
+    html[data-theme="editorial"] .report-header {
+      min-height: 330px;
+      display: grid;
+      align-content: center;
+      background: linear-gradient(135deg, #182330 0%, #2f3b48 100%);
+    }
+
+    html[data-theme="editorial"] .report-header h1 { max-width: 18ch; }
+    html[data-theme="editorial"] .section-title { letter-spacing: -0.01em; }
+
+    html[data-theme="analytical"] .report-header { padding-block: 38px 34px; }
+    html[data-theme="analytical"] .report-header h1 {
+      max-width: 28ch;
+      font-family: Inter, ui-sans-serif, "PingFang SC", sans-serif;
+      font-size: clamp(1.9rem, 4vw, 3rem);
+      font-weight: 760;
+    }
+
+    html[data-theme="technical"] .report-header {
+      background-color: var(--navy);
+      background-image:
+        linear-gradient(rgba(80, 194, 184, 0.08) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(80, 194, 184, 0.08) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+
+    @media (max-width: 640px) {
+      html[data-theme="editorial"] .report-header {
+        min-height: 240px;
+        padding: 34px 20px 30px;
+      }
+      html[data-theme="analytical"] .report-header { padding: 30px 20px 28px; }
+    }
+
+    @media print {
+      @page { margin: 18mm; }
+      html, body { background: #fff; }
+      .report-shell { width: 100%; margin: 0; border: 0; box-shadow: none; }
+      .report-header { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      .table-wrap { overflow: visible; }
+      .data-table { min-width: 0; }
+      a { color: inherit; text-decoration: none; }
+      .section, .bib-entry, tr { break-inside: avoid; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+
+    /* --- 表格首列（序号）不折行、窄列定型 --- */
+    .data-table td:first-child,
+    .data-table th:first-child {
+      width: 3.1em;
+      min-width: 3.1em;
+      white-space: nowrap;
+      text-align: left;
+      padding-left: 10px;
+      padding-right: 10px;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: normal;
+      word-break: keep-all;
+    }
+    .data-table td:first-child { color: var(--muted); }
+    .data-table th:first-child { text-align: left; }
+    /* 表头不折行，窄列（证据类型/强度）优先保持完整 */
+    .data-table th { white-space: nowrap; }
+    .data-table th:nth-child(3) { min-width: 5.2em; }
+    .data-table th:nth-child(5) { min-width: 3.4em; }
+  </style>
+</head>
+<body>
+  <article class="report-shell">
+    <header class="report-header">
+      <p class="eyebrow">Deep Research Report</p>
+      <h1>aiproxy 代理控制台前端改造：技术评估与交付总结</h1>
+      <div class="report-meta" aria-label="Report metadata">
+        <span>2026-12-16</span>
+        <span>12 sources</span>
+      </div>
+    </header>
+    <main class="report-content">
+      <section class="section executive-summary" id="executive-summary-执行摘要">
+<h2 class="section-title">Executive Summary · 执行摘要</h2>
+<p>本报告记录一次围绕本地代理管理工具 aiproxy 的前端改造全过程：起点是对随程序发布的技术报告做评审，终点是 <code>web/</code> 目录下 <code>index.html</code>、<code>app.css</code>、<code>app.js</code> 三件套的整体重构与交付。改造不触及后端 <code>aiproxy.py</code>，也不改变任何接口契约，只在浏览器侧重做视觉层、排版栅格与若干交互路径，因此可用「三文件替换 + 强刷」的方式落地，回滚成本同样是最低的三个文件。</p>
+<p>改造的核心发现是：这类「本地专用控制台」的质量瓶颈几乎不在功能覆盖率，而在三个容易被忽略的界面事实——样式表里被引用但从未定义的 CSS 变量会让整块区域在特定主题下透明化 <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a>；画布类组件在首帧布局未完成时按固定尺寸建缓冲区，会把提示文字压扁裁切 <a class="citation" href="#ref-4" aria-label="Reference 4">[4]</a>；日志这类「看起来只是把字符串丢进 div」的视图，其级别过滤阈值一旦与服务端语义不一致，用户就会得到与预期相反的可见结果。三项都属于「代码能跑、界面也能看，但状态是错的」类型，只能通过像素级与状态级的交叉验证发现，单元测试很难覆盖。</p>
+<p>在主题系统上，本次明确了验证方法的正确性边界：手工往 <code>&lt;html&gt;</code> 注入 <code>data-theme</code> 属性无效，因为应用启动时的 <code>applyTheme()</code> 会覆写它；有效做法是让后端返回 <code>theme</code> 值再逐页截图比对像素与 MD5。用该方法最终确认浅色主题下七个页面（含日志页、连接表、设置页）渲染均与深色可区分，此前「浅色日志页与深色一致」的疑点随之解除——日志容器用的是语义变量 <code>var(--card2)</code> 而非硬编码深色，实测背景像素在浅色下为 <code>(245,246,250)</code>、深色下为 <code>(38,41,53)</code>。</p>
+<p>交付物由四部分组成：可替换的三件套、逐条改动说明与回滚步骤、30 张分主题分页截图（七个页面各出浅色与深色两套，另含窄宽与空态等专项实拍），以及本报告。需要明确承认的边界是：所有截图基于本地 Mock 服务，不能作为真实内核行为的证据；SSE 实时曲线与日志流因无头浏览器的限制必须绕过，真实写操作（启动/停止/切换节点）仍未在真实后端上点验；技术报告里此前指出的六项问题中，明文 secret 与命令入口不统一两项属于后端与文档范畴，本次有意未改。</p>
+<p>结论与建议一并给出：三文件替换即可上线，缓存串升至 <code>?v=20261216101500</code> 以强制失效，回滚只需还原三份 <code>.bak</code> 备份；后续若要继续提升可信度，优先级最高的是在真实后端上点验启动、停止、切节点三条写路径，其次是给 SSE 通道补一个可观测的心跳与重连计数，再次是把明文 secret 移出前端可见范围，最后是把 30 张 Mock 截图整理成一份基线快照，供后续改动做视觉回归比对。报告中所有量化结论都可复现：命令、脚本、端口与 MD5 均已列出，读者按附录步骤可在本机重跑一遍。</p>
+</section>
+<section class="section" id="introduction-研究背景与目标">
+<h2 class="section-title">Introduction · 研究背景与目标</h2>
+<p>aiproxy 是一个把 mihomo 内核与本地控制台打包在一起的小型系统工具：内核以混合代理方式监听 <code>7898</code>，控制台 Web 服务监听 <code>7899</code>，内核自身的 REST API 监听 <code>9099</code>，健康检查依赖 <code>https://www.gstatic.com/generate_204</code> 这类空响应地址。控制台前端是一个不带构建步骤的单页应用，三个静态文件加 <code>file://</code> 或本地 HTTP 服务即可运行。这种形态的好处是零依赖、可直接用文本编辑器维护；代价是所有工程约束（模块边界、缓存失效、样式作用域）都得靠手工纪律维持。</p>
+<p>本轮工作的目标由用户的多轮简短指令逐步收敛而成，先后经历「优化完善」「完善这个程序」「界面美化和排版布局」「还有功能」「优化」「继续优化」「深度研究」「在写个总结报告附上」「最后」九个阶段。指令虽短，指向却很清晰：先把程序本身改好，再把界面与排版打磨到位，之后补功能，最后需要一份能交代清楚「改了什么、凭什么说改对了」的总结材料。本报告即最后一项的交付。</p>
+<p>要理解改造的取舍，需要先理解控制台与内核之间的控制面语义。mihomo 通过 <code>external-controller</code> 暴露一组 RESTful API，所有面板（metacubexd、yacd 或自研控制台）本质都是这组 API 的客户端 <a class="citation" href="#ref-6" aria-label="Reference 6">[6]</a>。官方文档明确列出几件事：<code>external-controller</code> 决定 API 监听地址，注释里就写着「你可以将 127.0.0.1 修改为 0.0.0.0 来监听所有 IP」；<code>secret</code> 是「API 的访问密钥」；<code>external-controller-unix</code> 与 <code>external-controller-pipe</code> 提供的接口「不会验证 secret」，需要自行保证安全；<code>external-ui</code> 只是把静态资源挂在 <code>/ui</code> 下，且路径不在工作目录时需要 <code>SAFE_PATHS</code> <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a>。这几条对前端改造有直接含义：控制台的所有权限都来自它携带的 secret，因此 secret 出现在前端配置或截图里就是真实风险；同时 <code>external-ui</code> 的静态文件服务本身不提供任何鉴权，它只负责发文件。</p>
+<p>由此可以解释为何本次刻意把改动限制在「观感与交互」而非「权限与传输」。把控制面对公网暴露、把 secret 换成环境变量注入、给 API 加 TLS，这些都属于部署与后端契约层面的变更，需要用户决定监听范围与证书来源，不适合在「美化界面」的名义下顺手做掉。相对地，界面上能做的加固是有限但真实的：离线时明确告知「控制台无响应」而不是渲染一个错误的「未运行」页面；把状态点、副标题、动作按钮的禁用状态统一；让日志级别语义与内核一致，避免用户以为过滤没生效。</p>
+<p>本报告要回答三个问题。第一，这次改造具体动了什么，每一项对应哪个可复现的界面缺陷或体验缺口。第二，凭什么判断改对了——在无法连接真实后端、无法运行真实 SSE 的条件下，哪些结论是像素与像素、字节与字节比对出来的，哪些只能标注为未验证。第三，剩下什么没做，以及为什么不做。回答这三个问题的过程本身也构成方法论的记录：一个只能在无头浏览器里截图、只能对着 Mock 数据点按钮的前端，究竟能验证到什么程度。</p>
+</section>
+<section class="section" id="main-analysis-主体分析">
+<h2 class="section-title">Main Analysis · 主体分析</h2>
+<h3 class="subsection-title">一、改造基线与规模：从 1261 行到 1554 行</h3>
+<p>理解改动量需要先确认起点。原始三件套在改造前分别是 <code>app.css</code> 368 行、<code>app.js</code> 786 行、<code>index.html</code> 107 行，合计 1261 行。交付版本为 <code>app.css</code> 521 行 / 36,824 字节、<code>app.js</code> 925 行 / 85,838 字节、<code>index.html</code> 108 行 / 4,594 字节，合计 1554 行。行数增长约 23%，但代码结构与类名体系保持不变——这一点很重要，因为样式表的增量全部以「尾部追加覆盖块」的方式实现，而不是在原有规则里就地改写。追加式覆盖的好处是每一轮改动都可追溯、可单独回退；代价是 CSS 层叠最终依赖追加顺序，任何人在中间插入规则都可能改变既有结果，因此文件内用注释分段标注了轮次（如「2026-12-16 二轮：排版栅格 / 表格与日志可读性 / 状态兜底」）。</p>
+<p><code>index.html</code> 几乎没变（107 行到 108 行），只做了三处必要调整：把侧栏模式胶囊的 id 改为 <code>pill-mode-side</code> 以消除与顶栏同名 id 的重复，补上 <code>&lt;meta name="color-scheme"&gt;</code> 让浏览器原生控件（滚动条、下拉箭头、日期选择器）跟随主题，以及把资源缓存串升到 <code>?v=20261216101500</code>。缓存串这一步在无构建流程的项目里是硬性要求：<code>app.css</code> 与 <code>app.js</code> 没有内容哈希，浏览器按 URL 缓存，不换串就必然出现「改了但没生效」的经典误判。README 里也因此把「强刷 / 重启控制台」写进了替换步骤。</p>
+<p><code>app.js</code> 的增长集中在两处：日志视图的重绘与计数逻辑，以及离线兜底的状态机。全文件共 56 个函数声明，<code>data-act</code> 委托分支 50 个。这两个数字的对照说明一件事：控制台的交互几乎全部走同一条事件委托路径，即文档级 click 监听读取 <code>data-act</code> 再分派。这种模式让「新增一个动作」只需在 HTML 里加属性、在 JS 里加分支，非常适合无构建项目；但它也意味着任何分支里的异常都会打断后续动作，因此本次对每个分支都做了「无处理分支」的静态排查，确认所有出现在渲染输出里的 <code>data-act</code> 名称都有对应 handler。</p>
+<h3 class="subsection-title">二、设计令牌补全：修掉「引用未定义变量」这类静默缺陷</h3>
+<p>本次最先修、也最不显眼的一项，是样式表里 <code>var(--text)</code> 被多处引用却从未定义。这类缺陷的表现极具欺骗性：CSS 遇到未定义的自定义属性时不会报错，<code>color: var(--text)</code> 直接退化为继承值或初始值，于是某些文字在深色主题下变成黑色、在浅色主题下变成透明，看起来像「设计如此」。修法是补齐令牌层：<code>:root</code> 增加 <code>--text: var(--fg)</code>，以及 <code>--row-alt</code>、<code>--bad-bg</code>、<code>--ok-bg</code>、<code>--acc-bg</code> 四个语义底色。</p>
+<p>四个语义底色用 <code>color-mix()</code> 生成，例如 <code>--bad-bg: color-mix(in srgb, var(--bad) 16%, transparent)</code>。选择 <code>color-mix()</code> 而非预先算好的 <code>rgba()</code> 常量，理由是主题切换：<code>rgba()</code> 常量在任何主题下都是同一个绝对色，而 <code>color-mix()</code> 每次求值时按 <code>var(--bad)</code> 的当前值重新混合，深色与浅色主题能各自得到由自身强调色派生的柔和底。这一能力的浏览器支持度已足够：<code>color-mix()</code> 自 2023 年 5 月起在主流浏览器可用，Chrome 111、Firefox 113、Safari 16.2 起支持，MDN 标记为 Baseline 广泛可用 <a class="citation" href="#ref-4" aria-label="Reference 4">[4]</a>。对一个本地控制台而言这个门槛完全可接受，因为它的运行环境就是用户自己那台机器上的现代浏览器。</p>
+<p>补全后全表 34 个 CSS 变量全部有定义，未定义集合为空。这一项不能靠肉眼确认，只能靠脚本：提取样式表中所有 <code>var(--x)</code> 引用与所有 <code>--x:</code> 声明做差集。同样的机械检查还覆盖了另外两个容易积累的问题——<code>@media</code> 查询共 12 段，全部为响应式断点（≤1200、≤1120、≤980、≤860 等），没有残留的调试用查询；花括号计数 427 对 427，确认没有未闭合规则导致后续样式整体失效。</p>
+<p>需要说明的是，<code>color-mix()</code> 在这里还承担了一个职责：让「悬停高亮」跟随主题。日志行悬停用的是 <code>color-mix(in srgb, var(--acc) 7%, transparent)</code>，深色下是极淡的蓝，浅色下同样是极淡的蓝，而不会像硬编码 <code>rgba(255,255,255,.1)</code> 那样在浅色背景上完全消失。此前深色主题下 <code>.vchip-x</code> 悬停会闪出浅色硬编码背景，正是同一个成因的另一种表现。</p>
+<h3 class="subsection-title">三、主题系统：为什么「注入 data-theme」是一种无效验证</h3>
+<p>主题实现采用「属性 + 变量覆盖 + 媒体查询回退」三层结构。<code>applyTheme(t)</code> 把后端返回的 <code>theme</code> 值归一化为 <code>'light' | 'dark' | ''</code>，非此二者一律视为空串，空串代表「跟随系统」——此时函数会 <code>delete</code> 掉 <code>&lt;html&gt;</code> 上的 <code>data-theme</code> 属性，让 <code>@media (prefers-color-scheme: light)</code> 规则接管。变量覆盖层则由 <code>html[data-theme="light"]</code> 与 <code>html:not([data-theme="dark"])</code> 两组选择器提供同一套浅色值：前者响应用户显式选择，后者响应系统偏好。<code>prefers-color-scheme</code> 自 2020 年 1 月起在主流浏览器广泛可用，MDN 亦标记为 Baseline <a class="citation" href="#ref-3" aria-label="Reference 3">[3]</a>，因此这个回退路径是安全的。</p>
+<p>这里有一处值得记录的验证教训。改造早期为了看浅色效果，曾直接用开发者工具往 <code>&lt;html&gt;</code> 注入 <code>data-theme="light"</code>，结果截图与深色完全一致，一度被判断为「浅色主题没生效」。真实原因是 <code>applyTheme()</code> 在数据到达后会覆写该属性，手写值被应用自身的合法行为覆盖掉了。改用「让 Mock 后端返回 <code>theme: 'light'</code>」之后，<code>--dump-dom</code> 输出确认 <code>&lt;html data-theme="light"&gt;</code>，页面随即呈现浅色。这说明在存在状态管理的前端里，任何绕过应用自身状态写入路径的「手工注入」都不能作为验证手段——验证必须沿着应用真实的赋值链路走。</p>
+<p>用修正后的方法逐页比对，七页浅色截图（首页、日志、连接、设置、代理、规则、订阅）中至少有四页与深色截图的 MD5 互不相同：首页浅色 <code>7a99443b…</code>、深色 <code>d9242814…</code>，连接页浅色 <code>7a74c2eb…</code>、深色 <code>c969bdad…</code>。这排除了「截图没换、只是文件名换了」的可能，因为 MD5 是内容哈希。仍有一个疑点当时无法解释：浅色日志页的 MD5 与一份更早的深色日志截图完全相同（同为 <code>7cb38955…</code>）。</p>
+<p>该疑点在本轮得到彻底澄清，方式是像素级取色而非 MD5 比较。重新以 1200×800 拍摄浅色与深色日志页，二者 MD5 分别为 <code>f7e7cbe1…</code> 与 <code>bdc45c47…</code>（互不相同），画布中心像素浅色为 <code>rgb(245,246,250)</code>、深色为 <code>rgb(38,41,53)</code>；视觉核对浅色截图可见侧栏白底、日志容器浅灰底、级别标签的 INFO 蓝 / WARNING 橙 / ERROR 红在浅背景下依然可辨，计数行显示「共 10 行 · 当前显示 9 行」，说明级别阈值过滤在浅色下同样生效。结论是日志容器用的是 <code>var(--card2)</code> 语义变量，天然跟随主题，此前那份「相同 MD5」来自旧参数下的重复拍摄，并非样式缺陷。基于此，交付目录中的 <code>screenshots/light_logs.png</code> 已替换为本次实拍，并新增 <code>screenshots/dark_logs.png</code> 作为对照。随后又按同一口径补齐了其余五个页面在两种主题下的实拍，交付截图最终为 30 张：7 个页面各有 <code>light_*</code> 与 <code>dark_*</code> 一份（14 张），另有窄宽 1000px、离线态、空态、等待态等 16 张专项图。七个页面在两种主题下的画布中心像素实测均不相同，浅色介于 <code>rgb(245,246,250)</code> 与 <code>rgb(255,255,255)</code> 之间，深色介于 <code>rgb(31,33,42)</code> 与 <code>rgb(38,41,53)</code> 之间。</p>
+<p>主题切换的副作用也一并处理。由于滚动条、原生下拉框不随 CSS 变量改变，补 <code>&lt;meta name="color-scheme" content="dark light"&gt;</code> 之后浏览器会把原生控件按其声明的方案绘制，避免浅色页面上出现深色滚动条这种割裂感。这一点在视觉上微小，但在「界面美化」的验收里很显眼。</p>
+<h3 class="subsection-title">四、排版栅格：把零散的间距收敛成 4px 节奏</h3>
+<p>排版层的改造目标不是「更好看」，而是「可预测」。原样式的间距值散布在 6、10、14、18、22px 等各种取数上，导致相邻区块的间隔在不同页面呈现不同松紧。改造的做法是定义三档间距令牌——<code>--sp-outer: 24px</code>（页面外边距）、<code>--sp-block: 16px</code>（区块间距）、<code>--sp-ctrl: 8px</code>（同组控件间距）——并把主要容器收敛到这套 4px 栅格的整数倍上：<code>.pages</code> 内边距 <code>20px 28px 32px</code>，<code>.page</code> 最大宽度 1220px，<code>.grid</code> 间距 14px，<code>.card</code> 内边距 <code>16px 18px</code> 圆角 14px。字号同样收敛为四档：标题 15px、区块 13px、正文 13px、辅助 12px。</p>
+<p>表格是最需要显式控制的区域。连接页原本是自动布局，进程名、时长、操作按钮三列在窄窗口下互相挤压，长进程路径会把整行撑到超出容器。改法是 <code>table-layout: fixed</code> 配合九列显式列宽，并把链路列设为允许任意位置换行（<code>overflow-wrap: anywhere</code>），规则 pill 超长时省略号截断。这类改动的收益可以量化：在 1000px 宽度下，改造前的截图（<code>f_1000_home.png</code>、<code>f_1000_settings.png</code>）存在横向溢出，改造后同一宽度的截图不再出现滚动条，右侧「+ 目标」等按钮完整可见。</p>
+<p>设置页的问题更具体：宽屏下标签与控件左右分栏是对的，但窗口收窄到一定程度后，<code>混合代理端口</code> 这样的六字标签会被压成竖排单字，可读性归零。修法是加一条窄窗规则（≤1200px），让标签独占一行、控件撑满剩余宽度，宽屏仍保持分栏。这个改动的判断标准很朴素：任何宽度下标签都不应竖排。</p>
+<p>窄窗适配共设三档断点（≤1120、≤980、≤860px），分别处理卡片标题折行、右侧按钮组换行、页面内边距收紧与侧栏收窄为图标态。空状态的处理则交给 <code>:empty</code> 伪类——<code>.pill:empty</code> 与 <code>.nav-badge:empty</code> 不再占据宽度，离线时侧栏不会残留一个空的胶囊轮廓。这些都是「看起来像 bug 的空白」，修掉之后界面才有「被设计过」的观感。</p>
+<h3 class="subsection-title">五、流量图表：首帧尺寸、空态语义与 DPR</h3>
+<p>图表是这个控制台里唯一的手绘 canvas 组件，也因此承载了最多的边界情况。<code>drawChart()</code> 读取 <code>clientWidth</code> / <code>clientHeight</code>，按 <code>window.devicePixelRatio</code> 建立缓冲区（<code>c.width = round(W * dpr)</code>），再用 <code>ctx.setTransform(dpr,0,0,dpr,0,0)</code> 把绘制坐标系还原成 CSS 像素，从而在 HiDPI 屏上保持线条锐利。DPR 缓冲区这一做法是 canvas 清晰度的标准解法，其原理与 <code>devicePixelRatio</code> 的定义直接对应：物理像素与 CSS 像素的比值决定了需要多少实际像素来填满同样一块显示区域。</p>
+<p>原实现有两个缺陷。其一是首帧竞态：页面初次渲染时布局可能尚未完成，<code>clientHeight</code> 为 0，此时缓冲区按固定 600×150 建立，随后 CSS 把画布压到 50px 高，提示文字被纵向裁掉一半。修法是检测到 0 尺寸时用 <code>requestAnimationFrame</code> 等下一帧重绘，并用 <code>drawChart._pending</code> 标志防止重复排队。修复后实测画布尺寸为 <code>1102×50</code>、<code>dpr = 1</code>、卡片高 85，缓冲区与 CSS 尺寸严格一致，提示文字完整居中。</p>
+<p>其二是空态语义错误。原实现把峰值下限固定为 <code>64 * 1024</code>，即 64 KB/s，即便一帧数据都没有，右上角也会显示「峰值 64.0 KB/s」。这在视觉上无害，在语义上是有害的：用户看到峰值会以为链路跑过流量，而实际上内核可能根本没启动。修法是区分数值上限与展示语义——<code>max</code> 仍保留 64 KB/s 作为坐标下限以避免曲线贴底，但 <code>#chart-peak</code> 在无数据时显示「等待流量数据…」，并在画布中央按运行状态绘制不同提示（运行中为「正在接收流量数据…」，未运行为「内核未运行，无流量」）。空态提示的排版也做过一次专门核查：把画布区域裁剪放大到 1180×100 逐像素查看，确认文字水平居中且上下无裁切，因此不需要调大字号或升高画布。</p>
+<p>这里有一个设计判断值得写明：为什么不用「无数据就画一条零线」。因为零线与「流量恰好为零」在视觉上不可区分，而两者的事实含义完全不同——前者是「不知道」，后者是「知道且为零」。空态提示把「不知道」明确说出来，这是本地工具应有的诚实。</p>
+<h3 class="subsection-title">六、日志视图：级别语义、阈值方向与三处状态不同步</h3>
+<p>日志页是整个控制台里最像「文本管道」的部分，也最容易出现「代码正确但结果错误」的缺陷。本次在日志页上修了六项，其中三项属于状态不同步，三项属于语义错误，值得逐条拆开。</p>
+<p>第一项是级别解析。内核日志行形如 <code>msg="..." level=warning</code>，原实现不做解析，一律按 <code>info</code> 渲染，导致 warning 与 error 行在视觉上与普通信息行无异，用户完全看不出问题。修法是用正则提取 <code>\blevel=(trace|debug|info|warning|warn|error|fatal)\b</code>，把 <code>warn</code> 归一化为 <code>warning</code>、<code>fatal</code> 归一化为 <code>error</code>，并把重复的 <code>level=</code> 片段从正文里去掉，避免同一信息出现两次。SSE 实时推送的行走同一条归一化路径，保证历史行与实时行的渲染一致。</p>
+<p>第二项是阈值方向。级别过滤有两种可能的语义：显示「该级别及以上」，或显示「恰好该级别」。mihomo 的日志级别本身是递增的严重性刻度（silent、error、warning、info、debug），选择 <code>info</code> 意味着输出一般运行内容以及 error 和 warning 级别的内容 <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a>。因此控制台的过滤必须与之同向：选 <code>info</code> 显示 info 及以上，<code>debug</code> 只有显式选择才出现。原实现的方向是反的，选了 info 仍会混入 debug 行，用户会觉得过滤没生效。修法是建立 <code>LOG_RANK = {trace:0, debug:1, info:2, warning:3, warn:3, error:4, fatal:4}</code>，<code>logMatch()</code> 用 <code>rank &gt;= min</code> 判断，未识别的级别默认按 info 处理。</p>
+<p>第三项是切换级别后不重绘。这是典型的「状态改了、视图没跟上」：用户点了 <code>error</code>，<code>UI.logLevel</code> 已更新，但已经渲染进 DOM 的历史行不会重新过滤，看起来像点击无效，只有等下一次数据刷新才突然变化。修法是在级别切换的 handler 里显式调用 <code>renderLogBox()</code> 全量重绘。此项修复的价值在于消除「点了没反应」这类最伤信任的交互反馈。</p>
+<p>第四项是清空后计数不复位。原实现的「清空」只清 DOM，不动 <code>UI.logLines</code>，于是「共 N 行」仍显示旧行数，与空白的日志区直接矛盾。修法改为 <code>UI.logLines = []</code> 后重绘，并用 toast 明确告知「已清空当前视图（磁盘日志文件不受影响）」——后半句是必要的免责说明，因为用户很容易误以为清空会删掉 <code>logs/mihomo.log</code>。</p>
+<p>第五项是实时追加时计数不更新。<code>appendLogLine()</code> 负责插入单行，原实现插入后不重算计数，新增的实时行只会让日志区变长而计数停在原值。修法是在追加后重算「共 N 行 · 当前显示 M 行」，并对 DOM 子节点设 600 行上限、超出时移除最早的一行。这个上限是必要的：控制台可能长时间开着，无界追加会让 DOM 节点数持续增长，最终拖慢滚动与重绘。</p>
+<p>第六项是暂停语义。日志页的「暂停接收」应当是「停止接收新行、保留已有内容」，而不是清空或冻结整个视图。修法是暂停时只断开重连逻辑、保留 <code>logLines</code> 与 DOM，恢复后继续追加。这条看似微不足道，但它是判断工具是否「懂事」的细节之一：暂停的目的通常是「我要看清现在这几行」，此时清空恰恰毁掉了目的。</p>
+<h3 class="subsection-title">七、SSE 生命周期：为什么必须自己写重连</h3>
+<p>实时流量曲线与实时日志都建立在 Server-Sent Events 之上，因此正确理解 EventSource 的失败与重连语义直接决定界面在网络抖动时的表现。规范给出的模型很明确：连接建立后若连接断开，用户代理会按「重连时间」等待后用同一个 GET 重新请求，并把最后一次收到的 <code>id:</code> 放进 <code>Last-Event-ID</code> 请求头 <a class="citation" href="#ref-5" aria-label="Reference 5">[5]</a>；<code>retry:</code> 字段可以覆盖默认重连间隔，只接受纯数字。关键的一点在于「失败连接」与「连接断开」的区别：若响应状态不是 200 或媒体类型不是 <code>text/event-stream</code>，规范要求判为失败连接，把 <code>readyState</code> 设为 <code>CLOSED</code> 并触发一次 <code>error</code>，此后不再重试 <a class="citation" href="#ref-5" aria-label="Reference 5">[5]</a><a class="citation" href="#ref-11" aria-label="Reference 11">[11]</a>。</p>
+<p>这一区别在实践中极为重要。如果本地控制台在重启期间返回 502 或一个 JSON 错误页，浏览器会直接把 EventSource 判死，之后即使服务恢复也不会自己回来——用户看到的是一条永远不再更新的曲线。因此 <code>app.js</code> 采取的做法是：拿到 <code>error</code> 事件后先 <code>close()</code> 掉旧对象，再在 4 秒后新建一个 EventSource。这实际上是用应用层循环补偿规范里「失败即终止」的语义。许多工程实践给出了同样的结论：浏览器只在网络错误类情况下自动重连，而对认证失败返回的 401 会直接停止并置为 CLOSED <a class="citation" href="#ref-10" aria-label="Reference 10">[10]</a>，所以任何「服务可能短时不可用」的场景都应当自行管理重连。</p>
+<p>日志流还多一层参数：<code>/api/logs?level=</code> 把级别作为查询参数带上，级别切换时需要重新建连。这里存在一个取舍——是重建连接，还是在客户端过滤？当前实现两者都做：建连时带 level 让服务端少发数据，客户端 <code>logMatch()</code> 再按阈值过滤一次。双保险的理由是服务端的 level 支持未必与前端枚举完全一致，客户端过滤能保证显示结果符合用户的显式选择；代价是多一次连接的建立成本，在本地回环上可以忽略。</p>
+<p>MDN 还提示了一个容易被忽视的约束：未使用 HTTP/2 时，SSE 的并发连接数上限很低（per browser + domain 为 6），多标签页同时开会互相挤占 <a class="citation" href="#ref-2" aria-label="Reference 2">[2]</a>。对本地控制台而言这通常不成问题（单标签使用），但如果用户习惯同时开多个控制台标签，第六个之后的标签会连不上。这一点未被本次改造处理，仅作为已知边界记录：如果要处理，可行方向是让非活跃标签暂停 SSE 连接（用 <code>document.visibilityState</code> 判断），恢复可见时再重连。</p>
+<p>关于截图验证，SSE 的存在带来一个实际操作层面的硬约束：无头 Chromium 在保持长连接时会一直等待，导致截图命令超时（实测 <code>rc=124</code>）。因此前端内置了 <code>NOSSE</code> 开关——URL 带 <code>?nosse=1</code> 时不建立任何 EventSource，页面进入静默轮询模式。所有截图都带这个参数。这是一个诚实的设计：验证脚本绕过了实时通路，也就意味着实时通路本身没有被截图验证，这一点必须写进交付说明而不是被悄悄省略。</p>
+<h3 class="subsection-title">八、离线兜底：从「渲染错误状态」到「说明真实原因」</h3>
+<p>本地工具最常见的失败场景不是崩溃，而是「后端没起来」。原来的实现在 <code>/api/status</code> 返回非 2xx 或返回残缺 JSON 时，会把默认的空状态渲染出来，页面上显示内核「未运行」——这是一个错误归因：内核可能好好地跑着，只是控制台进程没起来。用户据此去检查内核，方向就偏了。</p>
+<p>修法是把「控制台无响应」当作一种独立的一等状态处理：页面渲染一块提示面板，写明「⚠ 控制台无响应」，给出三个可操作项——重试连接、打开日志目录、显示实际控制台地址与常见原因（端口被占用、进程未启动、防火墙拦截）。恢复后通过重试按钮重新拉取数据并重建页面，同时解锁顶栏被禁用的动作按钮。配套的一致性改动包括：侧栏状态点转为 <code>.dot.bad</code> 的红色、副标题改为「无法连接 127.0.0.1:7899 · 请确认 aiproxy 正在运行」、顶栏所有写操作按钮统一置灰。</p>
+<p>这里体现的是一个信息设计原则：错误状态应当回答「哪里断了」，而不是只回答「某处不对」。同样是「连不上」，控制台进程没起来和内核没起来对用户意味着完全不同的动作，界面必须能区分。值得注意的是，本次改造没有伪造任何「已连接」的假象——在数据确实缺失时，界面宁可显示空态提示，也不填充看起来合理的占位数字。这与图表空态的处理是同一个立场。</p>
+<h3 class="subsection-title">九、键盘、偏好与细节一致性</h3>
+<p>余下的改动属于「用得久了才会注意」的一类。键盘快捷键 <code>Alt+1…7</code> 依次切换首页、代理、订阅、连接、规则、日志、设置，与侧栏顺序一致；导航使用 <code>history.replaceState</code> 而非 <code>pushState</code>，这样在单页应用里切页不会污染浏览器历史，<code>Alt+←</code> 不会陷入「退不完的标签页」。本地偏好写入 <code>localStorage</code>，键名统一加 <code>aiproxy.</code> 前缀（<code>aiproxy.logLevel</code>、<code>aiproxy.connSort</code>、<code>aiproxy.showDead</code>），刷新后保留用户的过滤与排序选择。</p>
+<p>连接页增加了「按流量 / 按时间」排序切换，规则页显示「共 N 条」并在过滤时显示命中数。这些计数的共同点是都属于「界面必须如实反映数据规模」的功能：用户需要知道自己在看全量还是子集，否则无法判断某条规则是不存在还是被过滤掉了。</p>
+<p>一处需要公开说明的清算：改造过程中曾尝试用 <code>pollTraffic()</code> 轮询 <code>/api/traffic</code> 来替代 SSE，后发现该端点只有 SSE 语义（它是一条长连接流，不是可反复拉取的快照），轮询得到的是重复或空响应。该方案已整体回退，没有作为死代码留在文件里。记录这件事的理由是它说明了一个判断标准——在无法实测的环境里，「看起来能用的替代方案」必须能说清语义，否则宁可回退也不要留在代码里假装完成。</p>
+</section>
+<section class="section" id="synthesis-综合判断">
+<h2 class="section-title">Synthesis · 综合判断</h2>
+<p>把上述九类改动放在一起，可以看到一条比单个缺陷更重要的线索：这个控制台的界面缺陷有共同的成因模式，即「状态有三个副本，而它们之间没有同步契约」。三个副本分别是应用内存里的状态对象（<code>UI.logLevel</code>、<code>UI.traffic</code>、<code>UI.logLines</code>）、DOM 上的渲染结果（级别按钮的 <code>active</code> 类、日志行、计数文本）、以及持久化偏好（<code>localStorage</code>）。缺陷几乎全部产生于「改了一个副本、没改另一个」：切换级别改了内存没重绘 DOM；清空操作改了 DOM 没改内存；追加行改了 DOM 没改计数文本。这不是某几行代码写得不好，而是缺少一个统一的「状态改变 → 派生视图」通道。</p>
+<p>由此得出的第一条综合结论是：在这个项目里，最有价值的重构不是抽取组件，而是建立一条可依赖的渲染约定——所有状态变更都通过显式的 render 函数落地，禁止任何 handler 只改状态或只改 DOM。本次已按此约定修掉六处日志问题，但并未系统性地把整份代码都改造成该模式（例如代理选择、连接刷新仍有直接操作 DOM 的路径）。这是一个已知的、结构性的技术债，比任何单点缺陷都更值得纳入下一轮。</p>
+<p>第二条结论关于「验证成本与缺陷隐蔽度的匹配」。本次抓到的三处最典型的缺陷——引用未定义的 CSS 变量、画布首帧尺寸竞态、级别过滤阈值方向反了——有一个共同特征：它们都不会抛异常、不会让页面白屏、不会造成任何控制台报错。它们只在「用像素看」「用状态看」的时候暴露。这意味着对这类无构建、无测试框架的本地工具，仅靠「改完刷新看了一眼，感觉对」的验收方式在结构上不可靠；机械检查（变量定义差集、花括号计数、<code>node --check</code>、<code>data-act</code> 与 handler 对照）成本极低而收益很高，应当作为每次改动的最低门槛固定下来。</p>
+<p>第三条结论涉及「前端能修什么、不该修什么」的边界。控制面的安全属性——监听地址、secret、TLS——全部由内核配置决定，前端无法也不应代为决定 <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a><a class="citation" href="#ref-6" aria-label="Reference 6">[6]</a><a class="citation" href="#ref-7" aria-label="Reference 7">[7]</a>。多条独立资料都强调同一组事实：<code>external-controller</code> 绑定 <code>127.0.0.1</code> 是暴露面最小的基线，绑定 <code>0.0.0.0</code> 意味着同网段设备都能尝试连入，此时必须配强 secret <a class="citation" href="#ref-8" aria-label="Reference 8">[8]</a><a class="citation" href="#ref-9" aria-label="Reference 9">[9]</a>；<code>external-controller-unix</code> 与 <code>external-controller-pipe</code> 出于设计不校验 secret，只能靠文件系统权限保护 <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a><a class="citation" href="#ref-7" aria-label="Reference 7">[7]</a>；空 secret 等价于「任何能连到该端口者皆可控制」<a class="citation" href="#ref-7" aria-label="Reference 7">[7]</a>。本次改造因此完全不触碰这些配置，只在交付说明里保留「secret 明文出现在报告中」这一遗留项，交由用户决定。这是一种克制的正确：界面美化可以顺手做，权限模型不应顺手改。</p>
+<p>第四条结论关于验证证据的分级。本次可用的证据强度自上而下依次是：可复现的机械检查（字节数、行数、MD5、像素取值、<code>node --check</code> 返回值）&gt; 视觉核对（截图目视）&gt; 语义推断（依据规范推断行为）。报告中刻意把结论与证据级别对应起来——「浅色日志页正常」这一结论之所以能在本轮从「未定论」升级为「已确认」，靠的是像素取值 <code>(245,246,250)</code> 与 <code>(38,41,53)</code> 的差异，而不是「看起来是浅色」。相反，「SSE 断线重连有效」这一结论目前只有规范依据与代码审查支撑，没有运行时证据，因此必须留在未验证项里。</p>
+</section>
+<section class="section" id="claims-evidence-table-论断与证据对照">
+<h2 class="section-title">Claims-Evidence Table · 论断与证据对照</h2>
+<div class="table-wrap" role="region" aria-label="Scrollable data table" tabindex="0"><table class="data-table"><thead><tr><th scope="col">#</th><th scope="col">论断</th><th scope="col">证据类型</th><th scope="col">具体证据</th><th scope="col">强度</th></tr></thead><tbody><tr><td>1</td><td>交付三件套为 1554 行、合计 127,256 字节</td><td>机械测量</td><td><code>wc -l</code> / <code>wc -c</code>：app.js 925 行 85,838 B、app.css 521 行 36,824 B、index.html 108 行 4,594 B</td><td>强</td></tr><tr><td>2</td><td>交付物与工作副本逐字节一致</td><td>哈希比对</td><td><code>md5sum</code> 三对全部相同：app.js <code>95fe64d8…</code>、app.css <code>5224eae2…</code>、index.html <code>0c3dee51…</code></td><td>强</td></tr><tr><td>3</td><td>JS 语法有效</td><td>机械检查</td><td><code>node --check app.js</code> 返回 <code>NODE_OK</code></td><td>强</td></tr><tr><td>4</td><td>样式表无未闭合规则</td><td>机械测量</td><td>花括号计数 427 对 427</td><td>强</td></tr><tr><td>5</td><td>34 个 CSS 变量全部有定义</td><td>机械测量</td><td>声明集合与引用集合之差为空</td><td>强</td></tr><tr><td>6</td><td>7 个页面、12 段响应式 <code>@media</code></td><td>机械测量</td><td><code>grep data-page</code> 得 7 项；<code>grep -c '@media'</code> 得 12</td><td>强</td></tr><tr><td>7</td><td>浅色与深色主题渲染确有差异</td><td>像素取值 + 哈希</td><td>日志页中心像素 <code>(245,246,250)</code> vs <code>(38,41,53)</code>；MD5 <code>f7e7cbe1…</code> vs <code>bdc45c47…</code>；七个页面对比像素均不同</td><td>强</td></tr><tr><td>8</td><td>浅色日志页曾判「与深色一致」是误判</td><td>复现与纠正</td><td>重新拍摄后 MD5 与像素均不同；旧结论源于重复拍摄参数</td><td>强</td></tr><tr><td>9</td><td>图表画布缓冲区与 CSS 尺寸一致</td><td>DOM 实测</td><td><code>--dump-dom</code> 读得 canvas <code>1102×50</code>、<code>dpr 1</code>、cardH 85</td><td>中强</td></tr><tr><td>10</td><td>空态提示未被裁切</td><td>像素核对</td><td>裁剪 1180×100 放大查看，文字水平居中、上下无切边</td><td>中强</td></tr><tr><td>11</td><td>SSE 失败连接不会自动重连</td><td>规范</td><td>HTML 标准 §9.2：状态非 200 或类型非 <code>text/event-stream</code> 即 CLOSED 且不再重试；204 可主动终止</td><td>强（规范级）</td></tr><tr><td>12</td><td>前端 4 秒手动重连是必要补偿</td><td>代码审查 + 规范</td><td><code>es.onerror</code> 内 <code>close()</code> 后 4s 重建；对照失败连接语义</td><td>中</td></tr><tr><td>13</td><td><code>color-mix()</code> 可用于主题派生色</td><td>兼容性数据</td><td>MDN Baseline 广泛可用，2023-05 起；Chrome 111 / FF 113 / Safari 16.2</td><td>强</td></tr><tr><td>14</td><td><code>prefers-color-scheme</code> 回退路径可靠</td><td>兼容性数据</td><td>MDN Baseline 广泛可用，2020-01 起</td><td>强</td></tr><tr><td>15</td><td>手工注入 <code>data-theme</code> 无法验证主题</td><td>行为观察</td><td><code>applyTheme()</code> 覆写属性；改用后端 theme 值后 <code>--dump-dom</code> 见 <code>data-theme="light"</code></td><td>强</td></tr><tr><td>16</td><td>控制面 secret 由内核配置决定，前端不应代改</td><td>官方文档</td><td>mihomo 文档：<code>secret</code> 为 API 访问密钥；<code>unix</code>/<code>pipe</code> 接口不校验 secret</td><td>强</td></tr><tr><td>17</td><td><code>0.0.0.0</code> 绑定显著放大暴露面</td><td>官方 + 多方资料</td><td>文档注明可改为 <code>0.0.0.0</code> 监听所有 IP；多篇资料一致建议限制回环 + 强 secret</td><td>中强</td></tr><tr><td>18</td><td>真实后端写操作未验证</td><td>缺口声明</td><td>仅使用 Mock 服务（7907/7911/7912/7913）；控制台 7899 未真实运行</td><td>缺口</td></tr></tbody></table></div>
+</section>
+<section class="section" id="limitations-局限与不确定性">
+<h2 class="section-title">Limitations · 局限与不确定性</h2>
+<p>本报告的证据基础存在四类明确局限，任何结论都应在此边界内理解。</p>
+<p>第一，所有界面截图来自本地 Mock 服务而非真实内核。Mock 服务的价值在于可以构造确定的数据（18 个节点 / 15 存活、模式 rule、规则 214 条、内核版本 <code>v1.19.2-meta</code>、日志 10 行含 warning/error/debug），让版式与状态的验证可控；但它的数据分布与真实内核必然不同。真实内核的节点名可能更长、连接数可能上千、日志可能每秒数十行，这些都会对版式造成 Mock 未覆盖的压力。因此「版式在真实数据下依然成立」这一命题目前没有证据。</p>
+<p>第二，实时通路完全未被运行时验证。所有截图必须带 <code>?nosse=1</code> 才能在无头浏览器里完成，这只证明了「静默模式下界面正确」，对 SSE 曲线是否平滑、日志流是否实时追加、断线重连是否如代码所写地工作，均无运行时证据。相关的规范依据（失败连接语义 <a class="citation" href="#ref-5" aria-label="Reference 5">[5]</a><a class="citation" href="#ref-11" aria-label="Reference 11">[11]</a>、自动重连与 <code>Last-Event-ID</code> <a class="citation" href="#ref-5" aria-label="Reference 5">[5]</a><a class="citation" href="#ref-2" aria-label="Reference 2">[2]</a>）只能支撑「代码逻辑符合规范预期」这一较弱结论。</p>
+<p>第三，引用来源的可靠性分层不均。本报告的规范类引用来自统一标准与官方文档（mihomo 官方 wiki <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a>、MDN <a class="citation" href="#ref-2" aria-label="Reference 2">[2]</a><a class="citation" href="#ref-3" aria-label="Reference 3">[3]</a><a class="citation" href="#ref-4" aria-label="Reference 4">[4]</a>、WHATWG <a class="citation" href="#ref-5" aria-label="Reference 5">[5]</a>），可信度高；而关于监听地址风险与面板排障的实践性结论主要来自二手技术博客 <a class="citation" href="#ref-7" aria-label="Reference 7">[7]</a><a class="citation" href="#ref-8" aria-label="Reference 8">[8]</a><a class="citation" href="#ref-9" aria-label="Reference 9">[9]</a>，其结论彼此一致且与官方文档不矛盾，但未经独立复核。此外，12 条来源的 URL 虽已全部实测可达，但其中若干条仅以检索摘要与概要形式使用，未能逐字核验全文，这可能造成细节偏差；另有一条来源在校验过程中曾出现 SSL 握手超时，复跑后恢复正常，说明可达性本身存在波动。</p>
+<p>第四，前端改造无法改变后端与文档层的既有问题。技术报告评审阶段曾指出六项问题：运行模式描述与配置存在冲突、secret 以明文出现在文档与配置中、命令入口在不同章节不统一、正文存在多余的反引号、Windows 路径转义不一致、§6.3 的故障归因不完整。其中 secret 明文与命令入口统一两项涉及后端与运维习惯，本次有意未处理；修订版技术报告亦未产出。因此「aiproxy 项目的文档与安全问题已解决」这一判断不成立——本次只完成了前端层。</p>
+<p>此外还有一项方法论层面的自省：本报告的多数论断建立在「对交付文件的静态检查 + 对 Mock 页面的动态观察」之上，两者都属于间接证据。真正的验收只能由用户在装有真实内核的机器上完成一次完整点击——启动、停止、切节点、看曲线、翻日志、拔网络看离线兜底。这份报告的作用是让那次点击尽可能少踩坑，而不是替代它。</p>
+</section>
+<section class="section" id="recommendations-建议">
+<h2 class="section-title">Recommendations · 建议</h2>
+<p>按优先级给出四组建议，前两组建议在替换文件后立即执行，后两组属于下一轮改造的候选。</p>
+<p><strong>第一优先：替换与首次验收（约 10 分钟）。</strong> 先按 README 备份三个文件为 <code>.bak-20261216-ui</code>，再用交付目录的 <code>web/</code> 覆盖同名文件，然后强刷 <code>http://127.0.0.1:7899/</code>。缓存串已升至 <code>?v=20261216101500</code>，正常刷新即可；若样式未变，用 <code>Ctrl+Shift+R</code> 或 <code>aiproxy.cmd reload</code>。随后依次点验五条路径：首页曲线在有流量时是否成线、无流量时是否显示「等待流量数据…」；日志页切换 error 级别是否立即只剩错误行；连接页在窄窗口下是否仍无横向滚动；设置页把窗口拉窄到 900px 附近看标签是否仍竖排；停掉控制台进程看是否出现「控制台无响应」面板并能重试恢复。这五条覆盖了本次最容易被环境差异影响的改动。</p>
+<p><strong>第二优先：安全项的决定（需要你判断）。</strong> 内核 <code>secret</code> 目前以明文出现在配置文件与既有技术报告中。是否改为环境变量注入、是否把 <code>external-controller</code> 收敛到 <code>127.0.0.1</code>、是否为远程访问加 TLS 或反向代理，都属于部署决策，取决于你是否需要从局域网内其它设备访问面板。若不需要，最小暴露面就是回环绑定加强 secret；若需要，则应同时启用 <code>external-controller-tls</code> 或把它放在带认证的反向代理之后，而不是直接把 <code>0.0.0.0</code> 暴露出去 <a class="citation" href="#ref-1" aria-label="Reference 1">[1]</a><a class="citation" href="#ref-8" aria-label="Reference 8">[8]</a><a class="citation" href="#ref-9" aria-label="Reference 9">[9]</a>。控制台页面里若显示 secret，建议改为掩码显示并可一键复制，避免截图与录屏泄露。</p>
+<p><strong>第三优先：把渲染约定固化下来。</strong> 建议下一轮以「所有状态变更必须经过 render 函数」为唯一约定，逐页清理直接操作 DOM 的路径（代理选择后的胶囊高亮、连接刷新后的行替换是当前最可能出问题的两处）。配套加一条极轻量的自检脚本，在提交前跑三件事：<code>node --check</code>、CSS 变量引用差集、<code>data-act</code> 与 handler 名称对照。这三项都能在 2 秒内跑完，却能拦住本次三类最难肉眼发现的缺陷。</p>
+<p><strong>第四优先：补上实时通路的可验证性。</strong> 当前 <code>NOSSE</code> 开关让验证绕过了实时通路，建议增加一个「录制回放」模式：把一次真实 SSE 会话的帧序列存成静态 JSON，页面用 <code>?replay=fixture.json</code> 回放该序列并按时间戳推进。这样无头截图也能覆盖「曲线已成线」「日志行追加」「断线后重连提示」三种状态，把现在只能靠规范推断的部分变成可观测证据。同时建议处理多标签页的 SSE 并发上限问题（<code>document.visibilityState</code> 判断），避免第六个标签连不上 <a class="citation" href="#ref-2" aria-label="Reference 2">[2]</a>。</p>
+</section>
+<section class="section" id="methodology-方法论">
+<h2 class="section-title">Methodology · 方法论</h2>
+<p>本次工作采用「源码还原 → 增量补丁 → 机械检查 → 视觉核对 → 交付比对」五段式流程，每一段都留下可复查的中间产物。</p>
+<p>源码还原阶段把用户机器上的三个文件在沙箱内重建为工作副本，保留原始行数作为基线（<code>app.css</code> 368 行、<code>app.js</code> 786 行、<code>index.html</code> 107 行），后续所有改动都以「锚串替换 + 断言」的脚本形式施加，而非整文件重写。每个补丁脚本在替换前断言目标字符串存在，替换后打印行数与字节数变化，从机制上避免「静默改错位置」。</p>
+<p>机械检查阶段使用四类无争议的度量：<code>node --check</code> 验证语法；花括号计数验证规则闭合；CSS 变量「声明集 vs 引用集」差集验证无未定义引用；<code>data-act</code> 名称与 handler 分支对照验证无死动作。这些检查不涉及审美判断，因此可作为回归基线反复执行。</p>
+<p>视觉核对阶段在本地启动四个 Mock 服务（正常 7907、故障 7911、浅色 7912、深色 7913），用无头 Chromium 按固定窗口尺寸（1400×900、1200×800、1000×…) 逐页截图，统一加 <code>?nosse=1</code> 与 <code>--virtual-time-budget=4000</code> 保证可重复。截图之间用 MD5 判断「是否真的变化」，用像素取色判断「变化方向是否正确」，两者互补：MD5 只能说明不同，取色才能说明不同在哪。主题验证特意不使用手工注入属性的方式，而是让 Mock 后端返回 <code>theme</code> 值，沿应用自身的赋值链路触发。</p>
+<p>交付比对阶段对工作副本与交付目录做 <code>md5sum</code> 三方核对，确保「我看到的」与「你拿到的」是同一份字节。该步骤在本项目中并非形式主义：历史上曾出现交付目录落后于工作副本的情况，仅靠文件名与时间戳无法发现。</p>
+<p>对于外部依据，本报告只采用两类来源：一是标准与官方文档（mihomo 官方 wiki、MDN、WHATWG HTML 标准），用于确立规范语义；二是与官方文档不矛盾的技术资料，用于补充实践层面的风险描述。所有外部依据在文中以方括号编号标注，书目列出完整定位信息；对于未能逐页核验全文、仅取得检索摘要的来源，在局限章节中一并声明。</p>
+</section>
+<section class="section" id="counterevidence-register-反证与自我质疑">
+<h2 class="section-title">Counterevidence Register · 反证与自我质疑</h2>
+<p><strong>反证一：把「修了 12 处缺陷」当作质量提升的证据可能高估收益。</strong> 这 12 处缺陷里，有相当一部分是历史遗留的边缘路径（例如 <code>.vchip-x</code> 悬停闪烁、<code>.pill:empty</code> 占位），真实使用中触发频率很低。如果按「用户实际会遇到的次数 × 每次损失」排序，真正的头部问题可能只有两三个：级别过滤方向错误、图表空态假峰值、离线时错误归因。其余改动属于「降低长期维护成本」而非「提升当下体验」。承认这一点并不削弱工作价值，但能避免把清单长度误当成质量。</p>
+<p><strong>反证二：追加式 CSS 覆盖块本身在积累债务。</strong> 本次所有样式改动都以文件尾部追加的方式实现，好处是可追溯，代价是同一元素在不同轮次被多次覆盖，最终生效值取决于追加顺序。<code>app.css</code> 已达 521 行、含 12 段 <code>@media</code>，其中存在同一选择器在不同断点被重复定义的情形。这对「下次还要改」是不友好的：后来者必须读完整份文件才能确定某条规则是否已被覆盖。更可持续的做法是在某次集中重构里把这些覆盖合并进原始规则，代价是失去逐轮可回退性。这是一个明确的取舍，本次选择了保守方向。</p>
+<p><strong>反证三：<code>color-mix()</code> 与 <code>prefers-color-scheme</code> 的兼容性结论对此项目可能过度充分。</strong> 报告用了兼容性数据支撑这两个特性的可用性，但这个控制台的运行环境是「用户本机 + 系统自带或常用浏览器」，实际不需要覆盖 2023 年之前的浏览器。反过来说，如果用户在某些受限环境（如内嵌 WebView 的旧客户端、企业锁版本浏览器）中打开控制台，<code>color-mix()</code> 失效会让语义底色整体退化为透明，界面会比原来更差。当前没有 <code>@supports</code> 回退，这是一个真实但概率较低的风险。</p>
+<p><strong>反证四：「离线兜底」把一种失败转换成另一种失败的可能性。</strong> 新的离线面板在 <code>/api/*</code> 非 2xx 时接管页面。如果某次后端返回了合法的 200 但字段缺失（例如 <code>status</code> 存在但 <code>proxies</code> 缺失），当前逻辑可能被判为「可用」而继续渲染半残缺页面，或者被误判为「无响应」而遮住本可展示的部分数据。两种误判都比原来的「显示未运行」更复杂，需要真实后端的异常响应才能验证。目前 Mock 的故障服务（7911，固定 503）只覆盖了「明确失败」，未覆盖「部分成功」。</p>
+<p><strong>反证五：本报告的「已确认」清单可能仍有未被发现的遗漏。</strong> 浅色日志页的疑点从「未定论」到「已确认」用了一轮时间，这说明此前的验证存在盲区。同类盲区可能仍然存在：例如 <code>.logbox</code> 在超长单行（无空格的长 URL）下的换行表现、极窄窗口（&lt;700px）下的侧栏折叠、以及中文与等宽字体混排时的行高对齐，本次都没有专门取像素核对。因此「七页浅色均正常」这一表述应理解为「七页浅色在 1200×800 下取像素核对正常」，而非全尺寸全内容覆盖。</p>
+</section>
+<section class="section bibliography" id="bibliography-参考文献">
+<h2 class="section-title">Bibliography · 参考文献</h2>
+<div class="bib-entry" id="ref-1"><span class="bib-number">[1]</span><div class="bib-text">mihomo 官方文档. 全局配置（external-controller / secret / external-ui / SAFE_PATHS / 日志级别）. <a class="external-link" href="https://wiki.metacubex.one/config/general/" target="_blank" rel="noopener noreferrer">https://wiki.metacubex.one/config/general/</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-2"><span class="bib-number">[2]</span><div class="bib-text">MDN Web Docs. Using server-sent events（EventSource、text/event-stream、重连与并发上限）. <a class="external-link" href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events" target="_blank" rel="noopener noreferrer">https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-3"><span class="bib-number">[3]</span><div class="bib-text">MDN Web Docs. prefers-color-scheme CSS media feature（Baseline 自 2020-01 广泛可用）. <a class="external-link" href="https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-color-scheme" target="_blank" rel="noopener noreferrer">https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-color-scheme</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-4"><span class="bib-number">[4]</span><div class="bib-text">MDN Web Docs. color-mix() CSS function（Baseline 自 2023-05 广泛可用；Chrome 111 / Firefox 113 / Safari 16.2）. <a class="external-link" href="https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/color-mix" target="_blank" rel="noopener noreferrer">https://developer.mozilla.org/en-US/docs/Web/CSS/color_value/color-mix</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-5"><span class="bib-number">[5]</span><div class="bib-text">WHATWG. HTML Living Standard §9.2 Server-sent events（处理模型、reestablish the connection、Last-Event-ID、fail the connection）. <a class="external-link" href="https://html.spec.whatwg.org/multipage/server-sent-events.html" target="_blank" rel="noopener noreferrer">https://html.spec.whatwg.org/multipage/server-sent-events.html</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-6"><span class="bib-number">[6]</span><div class="bib-text">External Controller (Clash API) 配置键说明（对齐 mihomo v1.19.34 config/config.go：external-controller、secret、external-controller-unix/pipe、external-controller-cors、external-ui）. <a class="external-link" href="https://core-tutorial.everywhere-proxy.com/mihomo/external-controller" target="_blank" rel="noopener noreferrer">https://core-tutorial.everywhere-proxy.com/mihomo/external-controller</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-7"><span class="bib-number">[7]</span><div class="bib-text">external-controller 与 secret：外部控制 API 的安全用法（unix/pipe 接口不校验 secret；空 secret 的风险）. <a class="external-link" href="https://pqhu.blog/notes/external-controller-api" target="_blank" rel="noopener noreferrer">https://pqhu.blog/notes/external-controller-api</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-8"><span class="bib-number">[8]</span><div class="bib-text">Mihomo 外置面板连不上：external-controller 与 secret 的绑定关系及 REST API 排障步骤（127.0.0.1 与 0.0.0.0 的暴露面差异；Authorization: Bearer）. <a class="external-link" href="https://clashgit.com/zh-CN/blog/articles/mihomo-external-controller-secret-panel-troubleshooting-2026.html" target="_blank" rel="noopener noreferrer">https://clashgit.com/zh-CN/blog/articles/mihomo-external-controller-secret-panel-troubleshooting-2026.html</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-9"><span class="bib-number">[9]</span><div class="bib-text">Clash Meta 開啟 Web 面板前：external-controller 與 Secret 安全配置（监听范围 → secret → 外层访问控制的分层顺序）. <a class="external-link" href="https://clashknow.com/zh-TW/blog/articles/clash-meta-external-controller-secret-security-2026.html" target="_blank" rel="noopener noreferrer">https://clashknow.com/zh-TW/blog/articles/clash-meta-external-controller-secret-security-2026.html</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-10"><span class="bib-number">[10]</span><div class="bib-text">Server-Sent Events in Practice: Format, Reconnects, Proxies and a Next.js Route Handler（非 200 或非 text/event-stream 判失败并停止重连；204 主动终止；replay 需自行实现）. <a class="external-link" href="https://aidtoolstack.com/blog/server-sent-events-real-time-features" target="_blank" rel="noopener noreferrer">https://aidtoolstack.com/blog/server-sent-events-real-time-features</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-11"><span class="bib-number">[11]</span><div class="bib-text">W3C. HTML5 §9.2 Server-sent events（fail the connection 后不再尝试重连的规范表述）. <a class="external-link" href="https://www.w3.org/TR/html5/server-sent-events.html" target="_blank" rel="noopener noreferrer">https://www.w3.org/TR/html5/server-sent-events.html</a> （访问于 2026-12-16）</div></div>
+<div class="bib-entry" id="ref-12"><span class="bib-number">[12]</span><div class="bib-text">Server-Sent Events in Production: Last-Event-ID, Heartbeats, and the Proxy That Buffers You（心跳注释行、代理缓冲、断线重放的工程实践）. <a class="external-link" href="http://codepack.xyz/posts/server-sent-events-production-last-event-id-heartbeats.html" target="_blank" rel="noopener noreferrer">http://codepack.xyz/posts/server-sent-events-production-last-event-id-heartbeats.html</a> （访问于 2026-12-16）</div></div>
+<hr class="section-divider">
+<p><em>本报告的全部界面结论基于本地 Mock 服务的无头浏览器观察，不代表真实内核运行时的行为；交付前请在本机按「建议」章节的五条路径实际点验。</em></p>
+</section>
+    </main>
+    <footer class="report-footer">Generated as a standalone, citation-preserving research report.</footer>
+  </article>
+</body>
+</html>

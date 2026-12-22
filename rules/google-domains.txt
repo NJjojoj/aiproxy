@@ -1,0 +1,47 @@
+# aiproxy Google / Gemini 专用域名表（从 ai-domains.txt 拆出）
+# 语法同 ai-domains.txt：@AI 域名 → 走 Google 专组（默认最快，可单独锁地区池）
+# 生效顺序：主表 @DIRECT 例外 → 本文件（@AI 先于 googleapis.com 等父域）→ 主表其余 AI 域名 → 内置通用表
+# ------------------------------------------------------------------
+@AI gemini.google.com
+@AI aistudio.google.com
+@AI generativelanguage.googleapis.com
+@AI generativeai.google
+@AI aiplatform.googleapis.com
+@AI ai.google.dev
+@AI makersuite.google.com
+@AI bard.google.com
+@AI cloudcode-pa.googleapis.com
+@AI alkalimakersuite-pa.googleapis.com
+@AI alkalimakersuite-pa.sandbox.google.com
+@AI geller-pa.googleapis.com
+@AI proactivebackend-pa.googleapis.com
+@AI geminiweb-pa.clients6.google.com
+@AI geminiweb-pa.clients.google.com
+@AI notebooklm.google
+@AI notebooklm-pa.googleapis.com
+@AI deepmind.com
+@AI deepmind.google
+@AI google.ai
+@AI apis.google.com
+@AI accounts.google.com
+@AI autopush-prod-dal-1.sandbox.google.com
+# ---- 2026-12-18：Gemini 网页登录整站同出口（避免 Google 各域名落到不同节点，出口 IP 中途变化触发 /sorry 异常流量拦截）----
+# 覆盖登录页、静态资源、验证码、账号中心、Google 主域及常见地区域
+@AI google.com
+@AI google.com.hk
+@AI google.com.tw
+@AI google.co.jp
+@AI google.co.uk
+@AI google.de
+@AI google.com.sg
+@AI gstatic.com
+@AI googleusercontent.com
+@AI googleapis.com
+@AI ggpht.com
+@AI gvt1.com
+@AI gvt2.com
+@AI recaptcha.net
+@AI clients6.google.com
+@AI clients.google.com
+@AI accounts.youtube.com
+@AI g.co

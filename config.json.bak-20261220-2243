@@ -1,0 +1,111 @@
+{
+  "port": 7898,
+  "api_port": 9099,
+  "web_port": 7899,
+  "secret": "65aba8089af6937ff13dcf7ee6eca518",
+  "core_sha256": "",
+  "core_version": "v1.19.35",
+  "test_url": "https://www.gstatic.com/generate_204",
+  "test_timeout": 5000,
+  "speed_url": "https://dl.google.com/android/repository/repository2-3.xml",
+  "subs": [
+    {
+      "name": "GitHub精选",
+      "url": "https://raw.githubusercontent.com/NJjojoj/clash-sub/main/clash-verified.yaml",
+      "enabled": true,
+      "cached": "2026-12-20 22:39:08",
+      "count": 410,
+      "via": "mirror"
+    },
+    {
+      "name": "本地台湾节点",
+      "url": "file:tw_nodes.yaml",
+      "enabled": true,
+      "cached": "2026-12-20 22:39:08",
+      "count": 4,
+      "via": "local"
+    }
+  ],
+  "exclude_types": [
+    "http",
+    "socks5"
+  ],
+  "exclude_regions": [
+    "HK"
+  ],
+  "log_level": "info",
+  "rule_sets": {
+    "ai": true,
+    "global": true,
+    "reject": false
+  },
+  "final": "DIRECT",
+  "window_size": "1291,747",
+  "close_action": "ask",
+  "cache_auto_clean": true,
+  "tun_enabled": false,
+  "tun_stack": "system",
+  "dns_nameserver": [],
+  "dns_fake_ip": true,
+  "verify_ai": [
+    {
+      "name": "Muse AI",
+      "url": "https://muse.ai/",
+      "core": true
+    },
+    {
+      "name": "Google 204",
+      "url": "https://www.gstatic.com/generate_204",
+      "core": false
+    },
+    {
+      "name": "GitHub",
+      "url": "https://github.com/",
+      "core": true
+    },
+    {
+      "name": "ChatGPT 网页",
+      "url": "https://chatgpt.com/",
+      "core": true
+    },
+    {
+      "name": "Claude 网页",
+      "url": "https://claude.ai/",
+      "core": false
+    },
+    {
+      "name": "Perplexity",
+      "url": "https://www.perplexity.ai/",
+      "core": false
+    },
+    {
+      "name": "Codex",
+      "url": "https://chatgpt.com/codex",
+      "core": true
+    }
+  ],
+  "verify_global": [
+    {
+      "name": "Google 搜索",
+      "url": "https://www.google.com/search?q=hello",
+      "core": false
+    },
+    {
+      "name": "YouTube",
+      "url": "https://www.youtube.com/",
+      "core": true
+    },
+    {
+      "name": "GitHub",
+      "url": "https://github.com/",
+      "core": true
+    },
+    {
+      "name": "Telegram",
+      "url": "https://telegram.org/",
+      "core": true
+    }
+  ],
+  "watch_interval": 300,
+  "theme": "system"
+}

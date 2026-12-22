@@ -1,0 +1,18 @@
+# 运行态 / 本地配置（含 secret，不入库）
+config.json
+run/
+logs/
+backup/
+
+# 内核与内置运行时（发布包附带，不随源码入库）
+bin/
+runtime/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 构建产物（发布包另存，不入库）
+*.zip
+latest.json
+_review_backup/

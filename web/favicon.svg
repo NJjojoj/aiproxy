@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="shieldGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b47dd"/>
+      <stop offset="0.5" stop-color="#7c3aed"/>
+      <stop offset="1" stop-color="#06b6d4"/>
+    </linearGradient>
+    <radialGradient id="haloGrad" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7c3aed" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="boltGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6f0ff"/>
+    </linearGradient>
+    <filter id="boltGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <!-- 外层光晕 -->
+  <ellipse cx="256" cy="250" rx="215" ry="180" fill="url(#haloGrad)"/>
+  <!-- 圆角盾牌 -->
+  <path d="M79 30 L433 30 C465 30 485 50 485 82 L485 350 C485 382 473 390 473 390 L322 390 L256 482 L190 390 L95 390 C95 390 79 382 79 350 L79 82 C79 50 99 30 131 30 Z"
+        fill="url(#shieldGrad)" stroke="#ffffff" stroke-width="7" stroke-linejoin="round" opacity="0.98"/>
+  <!-- 顶部高光 -->
+  <ellipse cx="230" cy="120" rx="150" ry="80" fill="#ffffff" opacity="0.10"/>
+  <!-- 发光闪电 -->
+  <path d="M300 90 L210 250 L270 250 L230 420 L330 270 L260 270 L300 90 Z"
+        fill="url(#boltGrad)" filter="url(#boltGlow)" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
+</svg>

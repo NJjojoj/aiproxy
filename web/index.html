@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aiproxy — 私人专用 AI 代理控制台</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="favicon.ico">
+<link rel="stylesheet" href="app.css?v=20261221013300">
+</head>
+<body>
+<div class="app">
+
+  <aside class="side">
+    <div class="brand">
+      <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
+        <defs><linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#7c4dff"/><stop offset="1" stop-color="#4f8cff"/>
+        </linearGradient></defs>
+        <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#bg1)"/>
+        <path d="M16 7l7 3v6c0 4.4-3 8.2-7 9-4-.8-7-4.6-7-9v-6l7-3z" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/>
+        <path d="M12.8 16.2l2.3 2.3 4.4-4.6" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="brand-text"><b>aiproxy</b><span>私人专用 · AI 专用代理</span></div>
+    </div>
+
+    <nav class="nav">
+      <a class="nav-item" data-page="home">
+        <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M9.5 20v-6h5v6"/></svg>
+        <span>首页</span>
+      </a>
+      <a class="nav-item" data-page="proxies">
+        <svg viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>
+        <span>代理</span><i class="nav-badge" id="nav-alive"></i>
+      </a>
+      <a class="nav-item" data-page="profiles">
+        <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v15.5"/><path d="M4 18.5A2.5 2.5 0 016.5 16H20v5H6.5A2.5 2.5 0 014 18.5z"/><path d="M8 7h8M8 10.5h5"/></svg>
+        <span>订阅</span>
+      </a>
+      <a class="nav-item" data-page="connections">
+        <svg viewBox="0 0 24 24"><path d="M3 13h4l2.5-7 4 14 2.5-7h5"/></svg>
+        <span>连接</span>
+      </a>
+      <a class="nav-item" data-page="rules">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2"/></svg>
+        <span>规则</span><i class="nav-badge" id="nav-rules"></i>
+      </a>
+      <a class="nav-item" data-page="logs">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9l3 3-3 3M12.5 15H17"/></svg>
+        <span>日志</span>
+      </a>
+      <a class="nav-item" data-page="tests">
+        <svg viewBox="0 0 24 24"><path d="M9 3h6"/><path d="M10 3v6l-5 8.5A2 2 0 006.7 21h10.6a2 2 0 001.7-3.5L14 9V3"/><path d="M7.5 15h9"/></svg>
+        <span>测试</span>
+      </a>
+      <a class="nav-item" data-page="settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.2M12 18.3v2.2M4.9 7.9l1.9 1.1M17.2 15l1.9 1.1M4.9 16.1l1.9-1.1M17.2 9l1.9-1.1"/></svg>
+        <span>设置</span>
+      </a>
+    </nav>
+
+    <div class="side-stats" title="流量与资源占用（实时）">
+      <div class="ss-item"><span>下载 ↓</span><b id="hs-down">—</b></div>
+      <div class="ss-item"><span>上传 ↑</span><b id="hs-up">—</b></div>
+      <div class="ss-item"><span>内存</span><b id="hs-mem">—</b></div>
+      <div class="ss-item"><span>连接</span><b id="hs-conns">—</b></div>
+    </div>
+    <div class="side-foot">
+      <div class="core-line">
+        <i class="dot" id="core-dot"></i>
+        <span id="core-text">内核 未运行</span>
+        <span class="pill" id="pill-side" style="margin-left:auto"></span>
+      </div>
+      <div class="core-sub" id="core-sub">aiproxy · 正在连接内核…</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title"><h1 id="page-title">首页</h1><span class="sub" id="page-sub">状态总览</span></div>
+      <div class="tb-right">
+        <div class="topbar-actions" id="topbar-actions"></div>
+        <!-- 窗口按钮统一交给系统标题栏（— □ ×）：这里不再自绘一套，避免两套关闭按钮并存。
+             「最小化到托盘 / 退出并停止代理」改由托盘右键菜单和设置页提供。 -->
+      </div>
+    </header>
+
+    <div class="banner" id="banner" style="display:none">
+      <span class="spin"></span><span id="banner-text"></span>
+    </div>
+
+    <div class="pages">
+      <div class="net-err" id="net-err" style="display:none"></div>
+      <section class="page" data-page="home" style="display:none"></section>
+      <section class="page" data-page="proxies" style="display:none"></section>
+      <section class="page" data-page="profiles" style="display:none"></section>
+      <section class="page" data-page="connections" style="display:none"></section>
+      <section class="page" data-page="rules" style="display:none"></section>
+      <section class="page" data-page="logs" style="display:none"></section>
+      <section class="page" data-page="tests" style="display:none"></section>
+    <section class="page" data-page="settings" style="display:none"></section>
+    </div>
+  </main>
+
+</div>
+
+<div class="modal-mask" id="modal-mask" style="display:none">
+  <div class="modal" id="modal">
+    <div class="modal-head">
+      <b id="modal-title"></b>
+      <button class="btn" data-act="modal-close">关闭</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-foot" id="modal-foot"></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="app.js?v=20261221013900"></script>
+</body>
+</html>

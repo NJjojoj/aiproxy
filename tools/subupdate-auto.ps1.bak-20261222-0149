@@ -1,0 +1,40 @@
+﻿# aiproxy 订阅自动更新（计划任务调用，无参数，静默运行）
+# 读本机 config.json 的 secret -> POST /api/subupdate -> 轮询 job -> 追加一行 UTF-8 日志
+$ErrorActionPreference = 'SilentlyContinue'
+$root = 'D:\开发\成品仓库\系统工具\aiproxy'
+$cfgPath = Join-Path $root 'config.json'
+$logPath = Join-Path $root 'logs\subupd.log'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Log($msg) {
+  $line = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $msg + "`r`n"
+  [System.IO.File]::AppendAllText($logPath, $line, $utf8)
+}
+
+if (-not (Test-Path $cfgPath)) { Log '失败：找不到 config.json'; exit 1 }
+$sec = ([System.IO.File]::ReadAllText($cfgPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json).secret
+$hdr = @{ Authorization = 'Bearer ' + $sec }
+$body = [System.Text.Encoding]::UTF8.GetBytes('{}')
+
+try {
+  $r = Invoke-RestMethod -Uri 'http://127.0.0.1:7899/api/subupdate' -Method Post -Headers $hdr -ContentType 'application/json' -Body $body -TimeoutSec 30
+} catch {
+  Log '失败：接口不可达（控制台没开？）'
+  exit 2
+}
+
+if (-not $r.started) { Log ('跳过：任务锁被占用 busy=' + $r.busy); exit 0 }
+$jid = $r.job
+for ($i = 0; $i -lt 60; $i++) {
+  Start-Sleep -Seconds 5
+  try {
+    $j = Invoke-RestMethod -Uri ('http://127.0.0.1:7899/api/job?id=' + $jid) -Headers $hdr -TimeoutSec 20
+  } catch { continue }
+  if (-not $j.running) {
+    $tail = ($j.out -split "`n") | Where-Object { $_.Trim() -ne '' } | Select-Object -Last 2
+    Log ('完成 ok=' + $j.ok + ' :: ' + ($tail -join ' | '))
+    exit 0
+  }
+}
+Log ('超时：5 分钟未完成 job=' + $jid)
+exit 3
