@@ -672,21 +672,35 @@ def _geo_norm(info, source, ms):
 
 
 def merge_geo_info(old, new):
-    """Merge one probe into stored IP details without blanking known fields."""
+    """Merge one probe into stored IP details without blanking known fields.
+
+    Same-IP results from a lower-priority provider only fill missing fields;
+    otherwise city/timezone would flap between providers on every refresh.
+    A higher-priority complete result may replace the previous provider.
+    """
     old = old if isinstance(old, dict) else {}
     new = new if isinstance(new, dict) else {}
     old_q = _geo_str(old.get('query'))
     new_q = _geo_str(new.get('query'))
+    same_ip = bool(new_q) and old_q == new_q
+    priority = ('ip-api', 'ipwho.is', 'ip.sb', 'freeipapi', 'ipapi.is', 'ipinfo.io')
+    ranks = {name: i for i, name in enumerate(priority)}
+    old_rank = ranks.get(_geo_str(old.get('source')), 99)
+    new_rank = ranks.get(_geo_str(new.get('source')), 99)
+    new_preferred = not old or (new_rank <= old_rank and not geo_info_incomplete(new))
+    old_first = same_ip and not new_preferred
     merged = {}
-    if new_q and old_q == new_q:
-        for k in GEO_FIELDS:
-            v = _geo_str(old.get(k))
-            if v:
-                merged[k] = v
     for k in GEO_FIELDS:
-        v = _geo_str(new.get(k))
-        if v:
-            merged[k] = v
+        ov = _geo_str(old.get(k))
+        nv = _geo_str(new.get(k))
+        if k == 'colo':
+            value = nv or (ov if same_ip else '')
+        elif old_first:
+            value = ov or nv
+        else:
+            value = nv or (ov if same_ip else '')
+        if value:
+            merged[k] = value
     return merged
 
 
