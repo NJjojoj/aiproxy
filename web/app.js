@@ -356,7 +356,11 @@ function geoCardHtml(s, tiles) {
   const hasG = !!(g.query || s.exit_geo), hasA = !!(a.query || s.ai_exit_geo);
   if (!hasG && !hasA) return '<div class="mut" style="font-size:12px">尚无出口信息：点「刷新」或等下一次节点验证后自动填充。</div>';
   let h = '';
-  h += '<div class="geo-sec geo-sec-ai"><div class="geo-sec-h"><span class="geo-tag ai">AI 组出口</span><span class="mut">AI 网站实际看到的</span></div>';
+  h += '<div class="geo-sec geo-sec-ai"><div class="geo-sec-h"><span class="geo-tag ai">AI 组出口</span><span class="mut">AI 网站实际看到的</span>' +
+    // 2026-12-23：出口地区硬锁（config.ai_region_lock）。锁着但实际出口不是该国时标红，别让「看起来正常」掩盖跑偏。
+    (s.ai_lock ? '<span class="geo-tag" style="margin-left:auto;' + (s.ai_lock_ok ? '' : 'color:#e5484d;border-color:#e5484d') + '">' +
+      (s.ai_lock_ok ? '已锁 ' : '⚠ 应锁 ') + esc(s.ai_lock_label || s.ai_lock) + (s.ai_lock_ok ? '' : '，实际不在该国') + '</span>' : '') +
+    '</div>';
   if (a.query) h += geoTilesHtml(a, tiles);
   else h += '<div class="mut" style="font-size:12px">' + esc(s.ai_exit_geo || '尚未探测到 AI 组出口（点「刷新」重试）。') + '</div>';
   h += '</div>';
@@ -378,7 +382,7 @@ function paintHomeLive() {
   if (UI.page !== 'home') return;   // 以下只更新首页
   set('hs-uptime', fmtDur(s.uptime));
   const gt = $('#hs-geo-time'); if (gt) { const tA = s.ai_geo_time || 0, tG = s.geo_time || 0; gt.textContent = tA ? 'AI 出口更新于 ' + ago(tA) : (tG ? '更新于 ' + ago(tG) : ''); }
-  const box = $('#hs-geo'); if (box) { const sig = JSON.stringify(s.geo_info || {}) + '|' + (s.exit_geo || '') + '|' + JSON.stringify(s.ai_geo_info || {}) + '|' + (s.ai_exit_geo || ''); if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = geoCardHtml(s, true); } }
+  const box = $('#hs-geo'); if (box) { const sig = JSON.stringify(s.geo_info || {}) + '|' + (s.exit_geo || '') + '|' + JSON.stringify(s.ai_geo_info || {}) + '|' + (s.ai_exit_geo || '') + '|' + (s.ai_lock || '') + '|' + (s.ai_lock_ok ? 1 : 0); if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = geoCardHtml(s, true); } }
 }
 function prioRowHtml(s) {
   const aiTargets = (UI_targets && UI_targets.ai) || [];
@@ -671,8 +675,16 @@ async function renderProxies(light) {
 function renderGroups() {
   const s = UI.status, box = $('#groups'); if (!box) return;
   if (!s.running) { box.innerHTML = '<div class="empty">内核未运行，启动后显示节点。</div>'; return; }
+  // 2026-12-23 性能：原来每 6 秒无条件把 472 个节点 chip 整表重建（innerHTML 全量替换），
+  // 数据没变也重建，点按钮/滚动时明显卡。现在先算签名，没变就只更新计数。
+  const sig = [UI.filter, UI.showDead ? 1 : 0, s.pinned || '', s.global_pinned || '', s.selected || '', s.global_selected || '',
+    JSON.stringify(UI.closed || {}), s.nodes_alive,
+    (UI.groups || []).map(g => g.name + '=' + (g.now || '') + '/' + ((g.all || []).length)).join(','),
+    (UI.nodes || []).map(n => n.name + (n.alive ? '+' : '-') + (n.delay || 0)).join(',')].join('|');
   const nodes = UI.nodes.filter(n => (!UI.filter || n.name.toLowerCase().includes(UI.filter)) && (UI.showDead || n.alive));
   const cnt = $('#proxy-count'); if (cnt) cnt.textContent = '显示 ' + nodes.length + ' / ' + UI.nodes.length + ' 节点 · 存活 ' + s.nodes_alive;
+  if (sig === UI.groupsSig && box.children.length) return;
+  UI.groupsSig = sig;
   if (!UI.groups.length) { box.innerHTML = '<div class="empty">读取策略组失败，稍后自动重试。</div>'; return; }
   let h = '';
   const isAIGroup = g0 => g0.name === 'AI', isGlobalGroup = g0 => g0.name === 'PROXY';
@@ -892,7 +904,7 @@ async function renderSettings(light) {
   const sig = [s.autostart, s.sysproxy.enabled, s.busy, tn.enabled, tn.active, tn.stack, dn.fake_ip, (dn.nameserver || []).join(','),
     JSON.stringify(st0.rule_sets || {}), st0.final, (st0.exclude_types || []).join(','), (st0.exclude_regions || []).join(','),
     st0.theme, st0.log_level, st0.port, st0.api_port, st0.web_port, st0.test_url, st0.watch_interval,
-    st0.close_action, st0.cache_auto_clean].join('|');
+    st0.close_action, st0.cache_auto_clean, st0.ai_region_lock || ''].join('|');
   if (light && el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   const st = s.settings || {}, sp = s.sysproxy || {}, uu = updateInfo(s.update);
@@ -936,6 +948,8 @@ async function renderSettings(light) {
         <div class="row" id="set-types">${types.map(t => `<button class="btn sm ${ex.includes(t) ? 'primary' : ''}" data-act="set-type" data-val="${t}">${t}</button>`).join('')}</div>
         <div class="mut" style="font-size:12px;margin:8px 0">排除地区（节点名含地区码；香港对 Google/OpenAI/Anthropic 返回 400，默认排除）</div>
         <div class="row" id="set-regions">${Object.entries(REGIONS).map(([c, n]) => `<button class="btn sm ${rg.includes(c) ? 'primary' : ''}" data-act="set-region" data-val="${c}">${n}</button>`).join('')}</div>
+        <div class="mut" style="font-size:12px;margin:8px 0">AI 出口地区锁（2026-12-23 主人定：固定美国）。选了国家后，AUTO/FALLBACK 只在该国节点里选，程序优选时还会按真实出口国家码复核，名字写美国但出口是别国的不采用</div>
+        <div class="row" id="set-lock">${[['', '不锁'], ['US', '🇺🇸 美国'], ['JP', '🇯🇵 日本'], ['SG', '🇸🇬 新加坡'], ['TW', '🇹🇼 台湾'], ['KR', '🇰🇷 韩国'], ['GB', '🇬🇧 英国'], ['DE', '🇩🇪 德国']].map(([c, n]) => `<button class="btn sm ${(st.ai_region_lock || '') === c ? 'primary' : ''}" data-act="set-lock" data-val="${c}">${n}</button>`).join('')}</div>
       </div>
       <div class="card"><h2>路由规则</h2>
         <div class="mut" style="font-size:12px;margin-bottom:8px">哪些内容走代理。关一项即把对应规则从内核配置里移除。</div>
@@ -1144,6 +1158,8 @@ document.addEventListener('click', async e => {
   if (act === 'set-seg') { const seg = el.parentElement; $$('.active', seg).forEach(b => b.classList.remove('active')); el.classList.add('active'); return; }
   if (act === 'set-type') { el.classList.toggle('primary'); return; }
   if (act === 'set-region') { el.classList.toggle('primary'); return; }
+  // AI 出口地区锁是单选：点谁谁亮，其余灭（'' = 不锁）
+  if (act === 'set-lock') { $$('#set-lock .primary').forEach(b => b.classList.remove('primary')); el.classList.add('primary'); return; }
   if (act === 'settings-save') {
     const ex = $$('#set-types .primary').map(b => b.dataset.val), rg = $$('#set-regions .primary').map(b => b.dataset.val);
     const logLevel = (($('#set-loglevel .active') || {}).dataset || {}).val, theme = (($('#set-theme .active') || {}).dataset || {}).val;
@@ -1152,6 +1168,9 @@ document.addEventListener('click', async e => {
     const winRaw = ($('#set-window') || {}).value || '';
     const winOk = /^\d{3,4}\s*[,，]\s*\d{3,4}$/.test(winRaw.trim());
     const body = { port: +$('#set-port').value, api_port: +$('#set-api').value, web_port: +$('#set-web').value, test_url: $('#set-testurl').value.trim(), watch_interval: Math.max(60, +$('#set-watch').value || 300), log_level: logLevel, theme, exclude_types: ex, exclude_regions: rg, final: finalVal, tun_stack: tunStack, close_action: ((UI.status || {}).settings || {}).close_action || 'ask' };
+    // AI 出口地区锁：元素在设置页时一并提交（'' = 不锁）
+    const lockEl = $('#set-lock .primary');
+    if (lockEl) body.ai_region_lock = lockEl.dataset.val || '';
     if (winOk) body.window_size = winRaw.trim().replace('，', ',');
     else if (winRaw.trim()) toast('窗口尺寸格式应为 宽,高（如 960,640）', 'warn');
     // TUN：只传显式切换的开关（tun-toggle 动作单独处理，此处不重复传 tun_enabled，避免误关）
