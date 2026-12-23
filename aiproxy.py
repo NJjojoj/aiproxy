@@ -3972,6 +3972,16 @@ def run_job(op, fn):
             j['done'] = True
             j['t1'] = time.time()
             _free()
+            # 2026-12-23 修：test 作业的 finally 里 save_state() 若写盘失败（权限/占用），
+            # testing 会残留 True，面板一直显示「测速中」、再点测速被挡。这里兜底清一次，
+            # 保证作业结束必清，不受 _test 内部写盘成败影响。
+            try:
+                _st = state()
+                if _st.get('testing'):
+                    _st['testing'] = False
+                    save_state()
+            except Exception:
+                pass
     threading.Thread(target=run, daemon=True).start()
     return jid
 
