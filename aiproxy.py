@@ -5729,7 +5729,10 @@ def restart_console(delay=2):
     延时 PowerShell 会随本进程一起被收走 → 控制台自重启后起不来（实测 gui=0、7899 不再监听）。
     改走 WMI Win32_Process.Create：新进程挂在 WmiPrvSE 下，天然不在本进程的 Job 里；WMI 不可用时退回原 Popen。
     2026-12-18：窗口改由 aiproxy.exe 宿主承载，重启前必须先给宿主发 WM_CLOSE ——
-    否则新宿主起来看到旧窗口还活着就直接退出，页面留在已死的后端上一直转圈。"""
+    否则新宿主起来看到旧窗口还活着就直接退出，页面留在已死的后端上一直转圈。
+    2026-12-23 修：WM_CLOSE 只关窗，WebView2 宿主进程不保证退出（实测 host 进程在窗口关闭后
+    仍存活），新宿主照样看到旧窗口而退出。改为发完 WM_CLOSE 后轮询宿主进程，几秒内没死就
+    强制结束它——只杀宿主（aiproxy.exe）进程树，绝不动后端/内核。"""
     try:
         rec_e = pidfile_read(EDGE_PID_PATH) or {}
         wpid_e = int(rec_e.get('pid') or 0)
@@ -5739,6 +5742,17 @@ def restart_console(delay=2):
                     continue
                 ctypes.windll.user32.ShowWindow(hwnd, 5)   # 隐藏到托盘的先显示，否则收不到关窗
                 ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        # 等宿主真正退出；不退出则强制结束（只结束宿主进程树，内核与代理不受影响）
+        for _ in range(15):
+            if not proc_alive(wpid_e):
+                break
+            time.sleep(0.2)
+        if wpid_e and proc_alive(wpid_e):
+            try:
+                subprocess.call(['taskkill', '/PID', str(wpid_e), '/T', '/F'],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
     except Exception:
         pass
     time.sleep(0.4)
