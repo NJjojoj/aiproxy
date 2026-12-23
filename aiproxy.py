@@ -26,7 +26,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
 """
 import os, sys, json, time, re, io, base64, secrets, shutil, subprocess, threading, socket
 import urllib.request, urllib.parse, urllib.error, http.server, hashlib, zipfile, ctypes
-import platform
+import gzip, platform, zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -181,6 +181,12 @@ DEFAULTS = {
     'subs': [dict(s) for s in REPO_SUBS],   # [{'name':..., 'url': 'file:...' | 'https://...', 'enabled': true, 'userinfo': {upload,download,total,expire}}]
     'exclude_types': ['http', 'socks5'],
     'exclude_regions': ['HK'],
+    # AI 组出口地区硬锁（2026-12-23 主人定：AI 组出口固定美国，不许漂到其它国家）。
+    # 空字符串 = 不锁（老行为：按延迟/吞吐自由优选）。填 ISO 两位码（'US'/'JP'…）时：
+    #   1) AUTO/FALLBACK 组加 filter，内核层只在这些节点里跑 url-test；
+    #   2) pick_best 只在名字命中该地区的存活节点里验，并按真实出口国家码复核，出口不是该国的直接否决。
+    # 只按名字过滤不够：免费节点名写 US、出口却可能是别的国家，必须用 chatgpt.com trace 的实际出口复核。
+    'ai_region_lock': 'US',
     'log_level': 'info',
     'rule_sets': {'ai': True, 'global': True, 'reject': False},   # 规则开关：AI 域名 / 外网通用域名 / 广告拦截
     'final': 'DIRECT',     # 都不命中时：DIRECT（国内直连，默认）或 PROXY（全局）
@@ -462,24 +468,47 @@ def opener_proxy(port=None):
 
 
 PROBE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+# 2026-12-23 实测：Cloudflare 托管站（claude.ai / perplexity.ai）只认 UA 会返回 403 + "Just a moment" 质询页；
+# 补上 sec-ch-ua 客户端提示头（同 Chrome 131）后同一节点直接 200。探测统一带这套头，别再单发 UA。
+PROBE_HDR = {
+    'User-Agent': PROBE_UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Accept-Encoding': 'gzip, deflate',
+    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-User': '?1',
+    'Upgrade-Insecure-Requests': '1',
+}
 
 
 def http_code(opener, url, timeout=8):
     """返回 (状态码, 毫秒)。连不上返回 (0, 毫秒)。"""
     t0 = time.time()
     try:
-        req = urllib.request.Request(url, headers={'User-Agent': PROBE_UA})
+        req = urllib.request.Request(url, headers=PROBE_HDR)
         with opener.open(req, timeout=timeout) as r:
             r.read(4096)
-            return r.status, int((time.time() - t0) * 1000)
+            return _final_status(r.status), int((time.time() - t0) * 1000)
     except urllib.error.HTTPError as e:
         try:
             e.read(4096)
         except Exception:
             pass
-        return e.code, int((time.time() - t0) * 1000)
+        return _final_status(e.code), int((time.time() - t0) * 1000)
     except Exception:
         return 0, int((time.time() - t0) * 1000)
+
+
+def _final_status(code):
+    """1xx 是服务器先发的中间响应（如 103 Early Hints），不是最终结果。
+    urllib 不会自动跳过 1xx，会把 103 当最终状态码返回——Muse(muse.ai) 就稳定回 103 再回 200，
+    显示成 103 会让人误以为异常。1xx 已证明端点有回包，统一按 200 记。"""
+    return 200 if code and 100 <= code < 200 else code
 
 
 REGION_TEXT = {'ok': '可用', 'region': '✗ 被拒（400 User location is not supported）', '': '? 没回包'}
@@ -490,16 +519,30 @@ def http_code_body(opener, url, timeout=8):
     t0 = time.time()
     body, code = b'', 0
     try:
-        req = urllib.request.Request(url, headers={'User-Agent': PROBE_UA})
+        req = urllib.request.Request(url, headers=PROBE_HDR)
         with opener.open(req, timeout=timeout) as r:
             body = r.read(4096)
             code = r.status
+            if (r.headers.get('Content-Encoding') or '').lower() == 'gzip':
+                body = _gunzip_prefix(body)
     except urllib.error.HTTPError as e:
         body = e.read(4096)
         code = e.code
     except Exception:
         pass
     return code, int((time.time() - t0) * 1000), body.decode('utf-8', 'replace')
+
+
+def _gunzip_prefix(raw):
+    """截断的 gzip 流解不开就原样返回：只要状态码对了，正文取不到不影响判定。"""
+    try:
+        return gzip.decompress(raw)
+    except Exception:
+        try:
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            return d.decompress(raw)
+        except Exception:
+            return raw
 
 
 # 出口 IP 归属：多数据源依次回退。全部经代理口访问（域名在 rules/ai-domains.txt 里走 AI 组），
@@ -517,7 +560,7 @@ GEO_SOURCES = [
 GEO_FIELDS = ('query', 'ipVersion', 'continent', 'continentCode', 'country', 'countryCode',
               'regionName', 'regionCode', 'city', 'district', 'postal', 'latitude', 'longitude',
               'timezone', 'timezoneAbbr', 'utcOffset', 'isp', 'org', 'as', 'asFull', 'asn', 'asname',
-              'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'colo', 'source', 'sourceMs')
+              'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'colo', 'cf_loc', 'source', 'sourceMs')
 GEO_REFRESH_LOCK = threading.Lock()
 
 
@@ -755,7 +798,12 @@ AI_GEO_IP_SOURCES = [
 
 def ai_exit_probe(opener, timeout=8):
     """AI 组出口探测：经 AI 组访问 chatgpt.com 的 trace（AI 网站实际看到的出口），
-    再拿这个 IP 查归属。返回 (摘要, info)；失败返回 ('', {})，不覆盖上次结果。"""
+    再拿这个 IP 查归属。返回 (摘要, info)；失败返回 ('', {})，不覆盖上次结果。
+
+    2026-12-23 主人要求「AI 网站看到的也要在美国」——判定口径以 trace 的 loc 为准：
+    loc 是 Cloudflare 依据真实出口判给 AI 网站的国别，比第三方 IP 库更接近站点看到的。
+    实测（2026-12-23 15:2x）所有归属查询站走 AI 代理都超时，只有直连才通，
+    所以归属查询改用直连；直连也拿不到时用 trace 的 loc 兜底，不把已知国别丢掉。"""
     info = {}
     try:
         stc, _ms0, body = http_code_body(opener, AI_TRACE_URL, timeout=timeout)
@@ -766,9 +814,14 @@ def ai_exit_probe(opener, timeout=8):
         m = re.search(r'^colo=([A-Za-z0-9]+)\s*$', body or '', re.M)
         if m:
             info['colo'] = m.group(1).upper()
+        # Cloudflare 判给本站点的国别（两位码），AI 网站看到的就是它
+        m = re.search(r'^loc=([A-Za-z]{2})\s*$', body or '', re.M)
+        if m:
+            info['cf_loc'] = m.group(1).upper()
     except Exception:
         return '', {}
     ip = info['query']
+    lookup = opener_direct()   # 归属查询走直连：这些站走 AI 代理全部超时（实测见函数说明）
     try:
         deadline = time.time() + max(timeout, 1) * 2
         for name, tpl in AI_GEO_IP_SOURCES:
@@ -776,21 +829,27 @@ def ai_exit_probe(opener, timeout=8):
                 break
             try:
                 t0 = time.time()
-                code, ms, text = http_code_body(opener, tpl % ip, timeout=timeout)
+                code, ms, text = http_code_body(lookup, tpl % ip, timeout=timeout)
                 if code != 200:
                     continue
                 g = _geo_norm(GEO_PARSERS[name](json.loads(text)), name, ms)
                 if g.get('query') == ip and (g.get('countryCode') or g.get('isp') or g.get('org')):
                     g['colo'] = info.get('colo', '')
+                    g['cf_loc'] = info.get('cf_loc', '')
                     info = g
                     break
             except Exception:
                 continue
     except Exception:
         pass
-    cc = info.get('countryCode', '')
+    if info.get('countryCode'):
+        cc = info['countryCode']
+        extra = info.get('city') or info.get('isp') or info.get('org') or '归属未取到'
+    else:
+        # 归属库全挂：用 Cloudflare 的 loc 兜底，至少让地区锁能判定，别显示「未知」
+        cc = info.get('cf_loc', '')
+        extra = ('Cloudflare 判定' + (' · ' + info['colo'] if info.get('colo') else '')) if cc else '归属未取到'
     label = cc or ip
-    extra = info.get('city') or info.get('isp') or info.get('org') or '归属未取到'
     return ('AI 出口 %s（%s）' % (label, extra)), info
 
 
@@ -865,15 +924,34 @@ def remember_geo(res, st=None):
 
 CLAUDE_URL = 'https://claude.ai/'
 # 带浏览器指纹头的请求：claude.ai 前的 Cloudflare 对裸 UA 也会拦，头不全就分不清「节点地区被拒」和「脚本被拦」
-CLAUDE_HDRS = {
-    'User-Agent': PROBE_UA,
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-    'Upgrade-Insecure-Requests': '1',
-    'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'none', 'Sec-Fetch-User': '?1',
-    'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"', 'sec-ch-ua-mobile': '?0', 'sec-ch-ua-platform': '"Windows"',
-}
+# 2026-12-23 实测：sec-ch-ua 缺 "Google Chrome";v="131" 一项就必被判 403「Just a moment」，
+# 补全成真 Chrome 131 的完整客户端提示后，同一节点从 403 变 302 -> /login（可用）。
+# 直接复用 PROBE_HDR，避免两套头各自漂移；Accept-Language 用 en-US 更贴近 Anthropic 支持区用户的浏览器。
+CLAUDE_HDRS = dict(PROBE_HDR)
 CLAUDE_TEXT = {'ok': '可用', 'region': '✗ 出口地区不在 Anthropic 支持范围', 'challenge': '✗ 被 Cloudflare 拦截', '': '? 没回包'}
+
+
+def _curl_claude_code(timeout=15):
+    """用系统 curl（Windows Schannel TLS）复核 claude.ai，返回 (状态码, 秒)。
+    Cloudflare 拦的是 TLS 握手指纹：同一节点 Python/OpenSSL 拿 403 质询页，curl/Schannel 却直接 302 到 /login。
+    2026-12-23 实测（节点 美国|非代理·原生|17）：urllib 403「Just a moment」，curl 302 -> /login。
+    所以 Python 侧判到 challenge 时必须用 curl 复核一次，否则会把可用节点误标成被拦。
+    连 curl 都不在就当没复核（返回 0），调用方维持原判。"""
+    exe = shutil.which('curl') or shutil.which('curl.exe')
+    if not exe:
+        return 0, 0.0
+    cmd = [exe, '-s', '--noproxy', '', '-x', 'http://127.0.0.1:%d' % cfg().get('port', 7898),
+           '--max-time', str(timeout), '-o', 'NUL', '-w', '%{http_code}|%{time_total}']
+    for k, v in CLAUDE_HDRS.items():
+        cmd += ['-H', '%s: %s' % (k, v)]
+    cmd.append(CLAUDE_URL)
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout + 5)
+        out = (p.stdout or b'').decode('utf-8', 'replace').strip()
+        code_s, _, sec_s = out.partition('|')
+        return int(code_s or 0), float(sec_s or 0)
+    except Exception:
+        return 0, 0.0
 
 
 def anthropic_probe(opener, timeout=10):
@@ -902,6 +980,12 @@ def anthropic_probe(opener, timeout=10):
         return 'region', 'claude.ai %d 地区不可用' % code, code, ms
     if code in (403, 429, 503) and ('just a moment' in low or 'cf-chl' in low or 'challenge-platform' in low
                                     or 'enable javascript and cookies' in low or 'attention required' in low):
+        # Python 的 OpenSSL 指纹会被 Cloudflare 拦，同一节点用 curl(Schannel) 往往直接放行 → 复核一次再下结论
+        ccode, csec = _curl_claude_code(timeout=max(12, timeout))
+        if ccode and ccode < 400:
+            return 'ok', 'curl %d 复核通过（Python TLS 指纹被拦，非节点问题）' % ccode, ccode, int(csec * 1000)
+        if ccode:
+            return 'challenge', 'claude.ai %d Cloudflare 拦截（curl 复核 %d）' % (code, ccode), code, ms
         return 'challenge', 'claude.ai %d Cloudflare 拦截' % code, code, ms
     if code and code < 400:
         return 'ok', '', code, ms
@@ -1108,6 +1192,67 @@ def human_bytes(n):
 
 def region_regex(codes):
     return '|'.join(REGION_PAT[x] for x in (codes or []) if x in REGION_PAT)
+
+
+# ---------------------------------------------------------------- AI 出口地区硬锁
+# 2026-12-23 主人定：AI 组出口固定美国。实现分两层，缺一层都锁不住：
+#   1) 内核层：AUTO / FALLBACK 组加 filter，url-test 只在名字命中该地区的节点里选；
+#   2) 程序层：pick_best 只在该地区的存活节点里逐个验，且用真实出口国家码复核。
+# 只做第 1 层不够——免费节点名写 US、出口可能是 FR/DE，必须按 chatgpt.com trace 的出口 IP 判。
+
+def ai_lock_code():
+    """当前 AI 出口地区锁（ISO 两位码，大写）；空串表示不锁。"""
+    try:
+        v = str(cfg().get('ai_region_lock') or '').strip().upper()
+    except Exception:
+        return ''
+    return v if v and ai_lock_pat(v) else ''
+
+
+def ai_lock_pat(code):
+    for c, label, pat in AI_POOLS:
+        if c == code:
+            return pat
+    return ''
+
+
+def ai_lock_label(code):
+    for c, label, pat in AI_POOLS:
+        if c == code:
+            return label
+    return code
+
+
+def exit_country(gi):
+    """一次出口探测结果里能确定的国别：优先第三方 IP 库，其次 Cloudflare 的 loc。
+    两者都有却不一致时以第三方为准（归属库更细），但返回给调用方的是大写两位码。"""
+    gi = gi if isinstance(gi, dict) else {}
+    return str(gi.get('countryCode') or gi.get('cf_loc') or '').upper()
+
+
+def exit_codes(gi):
+    """返回 (归属库国别, Cloudflare loc)，都大写；没有的为空串。
+    AI 网站看到的出口就是 loc，所以地区锁要求两者（已知时）都等于锁定地区。"""
+    gi = gi if isinstance(gi, dict) else {}
+    return (str(gi.get('countryCode') or '').upper(), str(gi.get('cf_loc') or '').upper())
+
+
+def lock_mismatch(gi, code):
+    """出口与锁定地区不符：任一已知国别不等于 code 就算不符（loc 是 AI 网站看到的那个）。"""
+    if not code:
+        return False
+    return any(x and x != code for x in exit_codes(gi))
+
+
+def name_in_region(name, code):
+    """节点名是否命中该地区（与地区池 AI-<CODE> 组用同一套正则，保证界面分组与实际筛选一致）。"""
+    pat = ai_lock_pat(code)
+    if not pat or not name:
+        return False
+    try:
+        return bool(re.search(pat, str(name), re.I))
+    except re.error:
+        return False
 
 
 # ---------------------------------------------------------------- 进程管理
@@ -2711,6 +2856,11 @@ def build_core_config():
         }
     region = region_regex(c.get('exclude_regions')) if c.get('exclude_regions') else ''
     ai_extra = {'exclude-filter': region} if region else {}
+    # AI 出口地区硬锁：给 AUTO / FALLBACK 加 filter，内核 url-test 只在该地区的节点里选。
+    # 与地区池组用的是同一个正则（AI_POOLS），界面看到的 AI-<CODE> 分组就是锁定范围。
+    lock = ai_lock_code()
+    if lock:
+        ai_extra['filter'] = ai_lock_pat(lock)
     customs = load_custom_nodes()
     custom_names = [n['name'] for n in customs]
     # ---- 地区池（只对订阅里真实存在的地区建组）----
@@ -2854,7 +3004,15 @@ def validate_config():
 GROUP_TYPES = {'Direct', 'Reject', 'RejectDrop', 'Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay', 'Pass', 'Compatible'}
 
 
+_ALL_NODES = {'t': 0.0, 'v': None}
+ALL_NODES_TTL = 2.0     # 秒；/providers/proxies 实测 47–50ms，status 每次重采 + 代理页 6s 轮询都要它
+
+
 def all_nodes():
+    """节点清单 + 每个节点最近一次延迟。2 秒内复用上次结果（延迟测完会 invalidate）。"""
+    now = time.time()
+    if _ALL_NODES['v'] is not None and now - _ALL_NODES['t'] < ALL_NODES_TTL:
+        return list(_ALL_NODES['v'])
     r = api('GET', '/providers/proxies', timeout=20)
     nodes = []
     for pname, prov in (r.get('providers') or {}).items():
@@ -2868,7 +3026,12 @@ def all_nodes():
             delay = last.get('delay', 0) if isinstance(last, dict) else 0
             alive = p.get('alive', (p.get('extra') or {}).get('alive', False))
             nodes.append({'name': p['name'], 'type': p['type'], 'alive': bool(alive), 'delay': delay, 'provider': pname})
-    return nodes
+    _ALL_NODES['t'], _ALL_NODES['v'] = now, nodes
+    return list(nodes)
+
+
+def all_nodes_invalidate():
+    _ALL_NODES['t'] = 0.0
 
 
 def delay_one(name, url=None, timeout=5000):
@@ -2952,6 +3115,7 @@ def test_all_delays(workers=8, timeout=None, group=None):
 
 
 def select_node(name, group=None):
+    all_nodes_invalidate()      # 切节点后内核的 now/alive 立刻变，别让 2 秒缓存报旧值
     return api('PUT', '/proxies/%s' % q(group or GROUP), {'name': name}, timeout=10)
 
 
@@ -3044,6 +3208,32 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     cidx_ai = core_indices('ai', checks_ai)
     nodes = test_all_delays()
     alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st['bad']]
+    # 2026-12-23 AI 出口地区硬锁（config.ai_region_lock，默认 US）：
+    # 候选先按节点名筛到该地区；全池存活节点本来就少，这里不再受 top/scan 截断。
+    # 免费节点名写 US、出口却是 FR/DE 的情况，靠下面逐节点的真实出口国家码复核兜住。
+    lock = ai_lock_code()
+    if lock:
+        in_region = [n for n in alive if name_in_region(n['name'], lock)]
+        if verbose:
+            print('AI 出口地区锁：%s（%s），存活候选 %d 个属该地区（其余 %d 个跳过）'
+                  % (ai_lock_label(lock), lock, len(in_region), len(alive) - len(in_region)))
+        if not in_region:
+            # 该地区的存活节点全在黑名单里：只清「该地区」的黑名单项，别把无关地区一起清掉
+            cleared = [k for k in list(st['bad']) if name_in_region(k, lock)]
+            if cleared:
+                if verbose:
+                    print('%s 的存活节点全在黑名单里（%d 项），清空该地区黑名单重试。' % (ai_lock_label(lock), len(cleared)))
+                for k in cleared:
+                    st['bad'].pop(k, None)
+                save_state()
+                alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st['bad']]
+                in_region = [n for n in alive if name_in_region(n['name'], lock)]
+        if not in_region:
+            if verbose:
+                print('订阅里没有存活的 %s 节点；AI 组留在 %s（内核层已按地区过滤，不会漂到别的国家）。'
+                      % (ai_lock_label(lock), GROUP_AUTO))
+            return None
+        alive = in_region
     if not alive and any(n['alive'] for n in nodes):
         if verbose:
             print('全部存活节点都在黑名单里，清空黑名单重试。')
@@ -3053,6 +3243,8 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     if verbose:
         print('节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
     cand = alive[:max(top, scan)]
+    if lock:
+        cand = alive[:]          # 地区锁下候选本来就少，全验一遍，别被 top/scan 截断
     if not cand:
         if verbose:
             print('没有存活节点。')
@@ -3066,21 +3258,41 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         select_node(n['name'])
         res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
         ok = node_ok_for_ai(res, checks_ai)
+        exit_cc = ''
+        exit_loc = ''
+        gi = res.get('_ai_geo_info') or {}
+        if lock:
+            # 名字筛不掉「名写 US、出口却是 FR/DE」的节点，这里按真实出口复核：
+            # 归属库国别 + Cloudflare loc（AI 网站看到的就是 loc）任一已知且不等于锁定地区 → 否决
+            # （不写黑名单，是地区不符不是节点坏）。
+            gi = res.get('_ai_geo_info') or {}
+            exit_cc, exit_loc = exit_codes(gi)
+            if lock_mismatch(gi, lock):
+                ok = False
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_ai[i][0].split(' ')[0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai)
         if res.get('_claude') in ('region', 'challenge'):
             line += '  ← Claude %s' % (res.get('_claude_note') or res.get('_claude'))
+        if lock:
+            parts = []
+            if exit_loc:
+                parts.append('loc %s' % exit_loc)
+            if exit_cc and exit_cc != exit_loc:
+                parts.append('库 %s' % exit_cc)
+            line += '  ← 出口 %s' % (' '.join(parts) if parts else '未知')
         if verbose:
             print(line)
         if ok:
             n['verify'] = {k: list(v) for k, v in res.items()}
+            n['exit_cc'] = exit_cc or exit_loc
             passed.append(n)
             st['bad'].pop(n['name'], None)
             if len(passed) >= want:
                 break
         else:
-            st['bad'][n['name']] = int(time.time())
-            save_state()
+            if not (lock and lock_mismatch(gi if lock else {}, lock)):
+                st['bad'][n['name']] = int(time.time())
+                save_state()
     if not passed:
         # 退回自动选择
         select_node(GROUP_AUTO)
@@ -3451,8 +3663,10 @@ def _probe_matrix(items, opener, timeout=8, want_chain=False):
 def speed_via_proxy(url, max_bytes=3_000_000, timeout=20):
     """经代理读最多 max_bytes，返回 (字节, KB/s, 毫秒)。"""
     t0 = time.time()
+    # 测速要数「实际搬了多少字节」，所以去掉 Accept-Encoding：带 gzip 时数到的是压缩后字节，和原始吞吐对不上
+    hdr = {k: v for k, v in PROBE_HDR.items() if k != 'Accept-Encoding'}
     try:
-        req = urllib.request.Request(url, headers={'User-Agent': PROBE_UA})
+        req = urllib.request.Request(url, headers=hdr)
         with opener_proxy().open(req, timeout=timeout) as r:
             n = 0
             while n < max_bytes:
@@ -3901,6 +4115,9 @@ def status_payload(fresh=False):
         'admin': is_running_as_admin(),
         'port': c['port'], 'api_port': c['api_port'], 'web_port': c['web_port'],
         'selected': now, 'pinned': st.get('pinned', ''), 'backup': st.get('backup', []), 'bad': st.get('bad', {}),
+        # 2026-12-23：AI 出口地区硬锁，界面用来显示「AI 出口锁：美国」
+        'ai_lock': ai_lock_code(), 'ai_lock_label': ai_lock_label(ai_lock_code()) if ai_lock_code() else '',
+        'ai_lock_ok': (not ai_lock_code()) or not lock_mismatch(st.get('ai_geo_info'), ai_lock_code()),
         'global_selected': gnow, 'global_pinned': st.get('global_pinned', ''), 'global_backup': st.get('global_backup', []),
         'bad_global': st.get('bad_global', {}),
         'global_verify': {k: list(v) for k, v in (st.get('global_verify') or {}).items()},
@@ -3929,7 +4146,7 @@ def status_payload(fresh=False):
         'update': latest_release(),
         'settings': {k: c.get(k) for k in ('test_url', 'test_timeout', 'speed_url', 'log_level', 'exclude_types', 'exclude_regions', 'watch_interval',
                                             'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size',
-                                            'close_action', 'cache_auto_clean')},
+                                            'close_action', 'cache_auto_clean', 'ai_region_lock')},
     }
     _STATUS_CACHE['t'] = time.time()
     _STATUS_CACHE['v'] = out
@@ -4215,12 +4432,31 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, data, ctype, code=200, extra=None):
+    def _send(self, data, ctype, code=200, extra=None, etag=None):
+        # 2026-12-23 性能：/api/nodes 53KB、/api/groups 103KB、/api/rules 139KB 全是明文 JSON，
+        # 页面每 6 秒拉一轮。gzip 后体积掉到 1/10 左右，解析同样快，网络与序列化开销都省。
+        # 只压缩「会重复拉的大响应」，小响应加 gzip 头反而更慢。
+        hdrs = dict(extra or {})
+        raw_len = len(data)
+        if code == 200 and raw_len >= 1024 and 'gzip' in (self.headers.get('Accept-Encoding') or '').lower():
+            try:
+                gz = gzip.compress(data, 6)
+                if len(gz) < raw_len:
+                    data = gz
+                    hdrs['Content-Encoding'] = 'gzip'
+            except Exception:
+                pass
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        for k, v in (extra or {}).items():
+        if etag:
+            # 静态文件用 ETag + no-cache：浏览器每次带 If-None-Match 问一次，没改就 304（几十字节），
+            # 改了立刻拿到新文件。原来是 no-store，app.js 111KB + app.css 66KB 每次开窗都重下。
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('ETag', etag)
+        else:
+            self.send_header('Cache-Control', 'no-store')
+        for k, v in hdrs.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
@@ -4307,9 +4543,19 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             fp = os.path.join(WEB, fn)
             try:
                 with open(fp, 'rb') as f:
-                    self._send(f.read(), ctype)
+                    body = f.read()
             except Exception:
                 self._text('缺少 %s' % fn, code=500)
+                return
+            # 静态资源走 ETag：app.js/app.css 每次开窗都拉一遍，没改就回 304
+            tag = '"%s"' % hashlib.md5(body).hexdigest()[:16]
+            if (self.headers.get('If-None-Match') or '').strip() == tag:
+                self.send_response(304)
+                self.send_header('ETag', tag)
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+                return
+            self._send(body, ctype, etag=tag)
         elif p == '/proxy.pac':
             self._send(pac_text().encode('utf-8'), 'application/x-ns-proxy-autoconfig')
         elif p == '/api/status':
@@ -4691,6 +4937,15 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if nr != list(c.get('exclude_regions') or []):
                         c['exclude_regions'] = nr
                         changed.append('exclude_regions')
+                # AI 出口地区硬锁：只收 AI_POOLS 里有的两位码，空串 = 不锁。
+                # 改了要重写内核配置并重载，否则 AUTO 组的 filter 还是旧的。
+                if 'ai_region_lock' in b:
+                    nlk = str(b['ai_region_lock'] or '').strip().upper()
+                    if nlk and not ai_lock_pat(nlk):
+                        nlk = ''
+                    if nlk != str(c.get('ai_region_lock') or ''):
+                        c['ai_region_lock'] = nlk
+                        changed.append('ai_region_lock')
                 if 'rule_sets' in b and isinstance(b['rule_sets'], dict):
                     rs = dict(c.get('rule_sets') or {})
                     for k in ('ai', 'global', 'reject'):
@@ -4755,13 +5010,13 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         changed.append('_tun_live')
                     except Exception as ex:
                         changed.append('_tun_live_failed:' + str(ex))
-                if 'rule_sets' in changed or 'final' in changed:
+                if 'rule_sets' in changed or 'final' in changed or 'ai_region_lock' in changed:
                     jid = run_job('rules', lambda: cmd_reload() if is_running() else (build_core_config(), True)[-1])
                 else:
                     jid = None
                 need_restart = [k for k in changed if k in ('port', 'api_port', 'web_port', 'log_level', 'test_url', 'exclude_types', 'exclude_regions', 'tun_stack', 'dns_nameserver', 'dns_fake_ip')]
                 if jid:
-                    changed = [k for k in changed if k not in ('rule_sets', 'final')]
+                    changed = [k for k in changed if k not in ('rule_sets', 'final', 'ai_region_lock')]
                 self._json({'ok': True, 'changed': changed, 'restart_needed': bool(need_restart)})
             elif p == '/api/rules-file':
                 text = str(b.get('text', ''))
