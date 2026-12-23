@@ -2888,8 +2888,12 @@ def build_core_config():
          'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True, **ai_extra},
         {'name': GROUP_G, 'type': 'select', 'proxies': custom_names + [GROUP_G_AUTO, GROUP_G_FB, GROUP_AUTO, 'DIRECT'], 'use': names},
-        {'name': GROUP_G_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
-         'tolerance': 80, 'lazy': True},
+        # 2026-12-23：外网组「选一个快节点就固定用」——url-test 间隔与容差都可配（config.json 的
+        # g_interval / g_tolerance），默认 15 分钟 + 200ms 容差。间隔拉长、容差放大，节点就不会因为
+        # 几十毫秒的抖动来回换；只有真不通（delay 超时）才会被换掉。想「一直自动测速选最快」就
+        # 把 g_interval 调回 300、g_tolerance 调回 80。
+        {'name': GROUP_G_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'],
+         'interval': int(c.get('g_interval', 900)), 'tolerance': int(c.get('g_tolerance', 200)), 'lazy': True},
         {'name': GROUP_G_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True},
     ] + pool_groups
     conf = {

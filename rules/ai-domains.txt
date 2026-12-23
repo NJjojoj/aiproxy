@@ -103,6 +103,15 @@ oaiusercontent.com
 sora.com
 openai.com.cdn.cloudflare.net
 
+# ================= Codex 桌面端（OpenAI Codex CLI/桌面） =================
+codex.com
+codex.openai.com
+codex-cloud-backend.chatgpt.com
+auth.openai.com
+sentinel.openai.com
+bzr.openai.com
+cdn.platform.openai.com
+
 # ================= Anthropic / Claude =================
 anthropic.com
 claude.ai
