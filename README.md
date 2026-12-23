@@ -185,3 +185,10 @@ aiproxy/
 ## 免责声明
 
 本仓库仅供个人学习、研究与自用。免费节点与订阅来源公开，可用性、稳定性与合规性由对应上游提供方负责；使用者应自行遵守所在地区法律法规及相关服务条款。仓库内不包含任何付费节点凭证、账号或密钥。
+
+## 仓库文件说明
+
+- `aiproxy.py`：主程序；`aiproxy.cmd` / `AFS-AI代理启动.cmd`：Windows 启动入口。
+- `aiproxy-*-win-x64.zip`：各版本打包文件，优先用版本号最新的包。
+- `rules/`、`web/`、`tools/`、`docs/`：分流规则、本地页面、辅助工具与文档。
+- 配套订阅仓库：[`NJjojoj/clash-sub`](https://github.com/NJjojoj/clash-sub)。
