@@ -1,5 +1,6 @@
 # 运行态 / 本地配置（含 secret，不入库）
 config.json
+config.json.bak*
 run/
 logs/
 backup/
@@ -12,7 +13,13 @@ runtime/
 __pycache__/
 *.py[cod]
 
-# 构建产物（发布包另存，不入库）
+# 构建产物（当前版本的 zip 与 latest.json 由发布流程强制入库，旧版本不入库）
 *.zip
 latest.json
+dist/
 _review_backup/
+
+# 本地备份与归档（不入库）
+*.bak*
+*.old-*
+docs/归档/
