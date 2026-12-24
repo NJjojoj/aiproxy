@@ -3,7 +3,7 @@
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.7-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -31,7 +31,7 @@
 - **双组分流**：`AI` 组（模型 / 编程工具）与外网通用组分别测速、分别固定节点。
 - **真实端点优选**：延迟测速 → Gemini / OpenAI / Anthropic / GitHub 等真实端点复验 → 吞吐测试，固定最快且真能用的节点；不只看延迟。
 - **看门狗自愈**：常驻看门狗按间隔复验当前节点，连续失败自动拉黑并重选；坏节点黑名单带 30 分钟 TTL，临时失败自动释放，不被永久拉黑。
-- **地区池分组**：按国家 / 地区拆分 url-test 池，Google / Gemini 走独立专组，可单独锁地区池。
+- **地区池分组**：按国家 / 地区拆分 url-test 池，可单独锁地区池；Google / Gemini 网页统一走 AI 组。
 - **规则热重载**：`rules/` 两张域名表可在控制台编辑，`reload` 热生效，不换节点、不断连接。
 - **订阅与自建节点**：支持订阅链接 / 本地 YAML；支持粘贴 `ss / vmess / vless / trojan / hysteria2` 分享链接作为自建节点，自建节点优先入选。
 - **Web 控制台**：首页 / 代理 / 订阅 / 连接 / 规则 / 日志 / 测试 / 设置，带离线兜底面板、日志级别筛选、连接排序、流量曲线。
@@ -47,7 +47,7 @@
 
 ## 快速开始
 
-1. 下载发布包 `aiproxy-1.0.0-win-x64.zip`，解压到任意目录。
+1. 下载发布包 `aiproxy-1.1.7-win-x64.zip`，解压到任意目录。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -102,8 +102,8 @@ CMD：`set HTTP_PROXY=http://127.0.0.1:7898 && set HTTPS_PROXY=http://127.0.0.1:
 ## 规则维护
 
 - `rules/ai-domains.txt`：主表，每行一个域名后缀（默认走 AI 组）；`@DIRECT 域名` 强制直连（放最前）；`@PROXY 域名` 走外网通用组。
-- `rules/google-domains.txt`：Google / Gemini 专表，全部 `@AI-Google 域名` → 走 Google 专组，可单独锁地区池。
-- **生效顺序**：主表 `@DIRECT` 例外 → Google 专表 → 主表其余 AI 域名 → 内置通用表 → `MATCH,DIRECT`（`@AI-Google` 必须排在 `googleapis.com` 等父域之前，否则会被父域截胡）。
+- `rules/google-domains.txt`：Google / Gemini 专表，全部 `@AI 域名` → 走 AI 组。
+- **生效顺序**：主表 `@DIRECT` 例外 → Google 专表 → 主表其余 AI 域名 → 内置通用表 → `MATCH,DIRECT`（`@AI` 必须排在 `googleapis.com` 等父域之前，否则会被父域截胡）。
 - 改完 `aiproxy.cmd reload`（热重载，秒级）。
 
 ## 端口与配置
@@ -126,10 +126,10 @@ aiproxy/
 ├─ aiproxy.ico            程序图标
 ├─ tw_nodes.yaml          本地维护的台湾节点订阅（随包分发）
 ├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.0.0-win-x64.zip   发布包
+├─ aiproxy-1.1.7-win-x64.zip   发布包
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
-│  └─ google-domains.txt  Google / Gemini 专表（@AI-Google 专组）
+│  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
 ├─ web/                   控制台前端（index.html / app.js / app.css / favicon）
 └─ tools/                 构建与运维辅助脚本
    ├─ make_icon.py        生成程序图标（依赖 Pillow）
