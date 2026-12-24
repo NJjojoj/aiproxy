@@ -192,3 +192,13 @@ aiproxy/
 - `aiproxy-*-win-x64.zip`：各版本打包文件，优先用版本号最新的包。
 - `rules/`、`web/`、`tools/`、`docs/`：分流规则、本地页面、辅助工具与文档。
 - 配套订阅仓库：[`NJjojoj/clash-sub`](https://github.com/NJjojoj/clash-sub)。
+
+## 支持作者
+
+这个项目免费开源，如果它帮你省了时间，欢迎打赏支持我继续维护和更新；打赏完全自愿，不影响任何功能。
+
+**微信支付**：扫码即可
+
+<img src="assets/donate-qr.jpg" alt="微信支付收款码" width="280">
+
+- 爱发电：https://ifdian.net/a/Njduan
