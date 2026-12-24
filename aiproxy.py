@@ -4672,9 +4672,13 @@ def cmd_update(apply=False):
         return False
     print('下载 %s' % url)
     data, via, _ = _fetch(url, timeout=300)
-    sha = str(j.get('sha256', '')).lower()
-    if sha and hashlib.sha256(data).hexdigest().lower() != sha:
-        print('sha256 不符，放弃更新（期望 %s，实际 %s）' % (sha[:12], hashlib.sha256(data).hexdigest()[:12]))
+    sha = str(j.get('sha256', '')).strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{64}', sha):
+        print('latest.json 缺少有效的 sha256 字段，拒绝更新')
+        return False
+    got = hashlib.sha256(data).hexdigest().lower()
+    if got != sha:
+        print('sha256 不符，放弃更新（期望 %s，实际 %s）' % (sha[:12], got[:12]))
         return False
     print('已下载 %.0f KB（%s）' % (len(data) / 1024, via))
     tmp = os.path.join(RUN, 'update')
@@ -4691,6 +4695,16 @@ def cmd_update(apply=False):
                 break
     if not os.path.exists(os.path.join(cand, 'aiproxy.py')):
         print('压缩包里没有 aiproxy.py，放弃更新')
+        return False
+    # 清单与包内版本对账：防止 latest.json 指向了旧包或错包
+    try:
+        with open(os.path.join(cand, 'aiproxy.py'), 'r', encoding='utf-8', errors='replace') as f:
+            m = re.search(r"^VERSION\s*=\s*['\"]([^'\"]+)['\"]", f.read(), re.M)
+        pkg_ver = m.group(1) if m else ''
+    except Exception:
+        pkg_ver = ''
+    if pkg_ver.lstrip('vV') != new.lstrip('vV'):
+        print('压缩包内 aiproxy.py 版本 %s 与清单版本 %s 不一致，放弃更新' % (pkg_ver or '未知', new))
         return False
     # 备份旧版
     bk = os.path.join(BACKUP_DIR, 'aiproxy-%s-%s' % (VERSION, time.strftime('%Y%m%d-%H%M%S')))
@@ -4739,6 +4753,19 @@ def cmd_update(apply=False):
     return True
 
 
+def release_notes(ver):
+    """从 CHANGELOG.md 取当前版本的发布说明（## <ver> 小节，多行合并为一段）；取不到返回空串。"""
+    try:
+        with open(os.path.join(ROOT, 'CHANGELOG.md'), 'r', encoding='utf-8') as f:
+            text = f.read()
+    except Exception:
+        return ''
+    m = re.search(r'^##\s+\[?v?%s\]?(?=\s|$)[^\n]*\n(.*?)(?=^##\s|\Z)' % re.escape(str(ver)), text, re.M | re.S)
+    if not m:
+        return ''
+    return ' '.join(ln.strip() for ln in m.group(1).strip().splitlines() if ln.strip())
+
+
 def cmd_pack():
     """打包发行件 dist\aiproxy-<ver>-win-x64.zip（程序本体，不含 bin/ runtime/ run/ 配置）+ latest.json，上传到仓库 aiproxy/ 目录即可供自更新。"""
     dist = os.path.join(ROOT, 'dist')
@@ -4761,11 +4788,18 @@ def cmd_pack():
                     p = os.path.join(base, f)
                     z.write(p, 'aiproxy/' + os.path.relpath(p, ROOT).replace('\\', '/'))
     data = open(zp, 'rb').read()
+    pkgp = os.path.join(ROOT, 'package.json')
+    pkg = load_json(pkgp, {})
+    if isinstance(pkg, dict) and pkg.get('version') != VERSION:
+        pkg['version'] = VERSION
+        save_json(pkgp, pkg)
     info = {
         'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'notes': 'V1.1.9：性能与出口可见性——出口探测不再逐站等慢源（四个回显站并发取首个有效 IPv4，trace 与回显并发，单次探测 3.5s → 约 1.0s）；系统代理监听者查询改走 iphlpapi.GetExtendedTcpTable（60ms → 0.13ms，并补回进程名）；状态接口各组当前节点改并发查单组（少拉 197KB 全表）；节点清单缓存 2s → 5s（60 秒轮询总开销降 42%）；出口文案补 ASN 与住宅/机房标记，Cloudflare 网段出口标注「Cloudflare 边缘」（这类节点的城市是 CF 边缘位置，不是落地机房）；AI 优选日志不再重复打印否决原因，末尾分别打印 AI 组与外网组出口。V1.1.8：AI 出口判定改用真实出口 IP——原用 chatgpt.com/cdn-cgi/trace 的 ip= 字段，而它现在返回 Cloudflare 任播地址（实测 2a06:98c1:3101:: 等），归属库查的是任播、不是节点出口，导致面板长期把美国节点报成「IP 归属 GB London / CA Montreal」；改为经 AI 组访问出口 IP 回显站（api.ipify.org / icanhazip.com / api64.ipify.org / myip.ipip.net）取真实出口 IP 再查归属，国别以归属库为准、Cloudflare loc 不一致时括注；lock_mismatch 改为归属库与 loc 任一不符即否决；看门狗每轮按真实出口复核固定节点，出口漂走立刻重选；pinned 与内核实际选中节点对账，以内核为准。V1.1.7：AI 出口国别判定改以 chatgpt.com trace 的 Cloudflare loc 为准（AI 站点实际看到的），第三方 IP 归属库仅作参考——修复 Cloudflare 任播 IPv6 被 ip-api 定位到 CA/Montreal 时面板误报「应锁 美国，实际不在该国」红框；面板「国家/地区」同步按 loc 显示并标注 IP 归属库冲突。V1.1.6：固定节点失效自愈闭环——启动（含内核已运行）、热重载、看门狗都会核对固定节点是否仍在组成员里，失效即自动重选（AI 组仍走 US 锁与真实出口复核）；修复看门狗外网组隔轮验证被 AI 成功分支 continue 跳过、长期不跑的问题；订阅源 YAML 语法损坏时保留旧缓存不覆盖；/api/select 与 CLI select 统一排除 message 误判（不存在的节点不再显示切换成功）；保活脚本不再硬编码节点名，改为读取当前 pinned 并在缺失时调用 AI 优选。V1.1.4：去掉 Google/Gemini 专项优化——不再建 AI-Google 地区专组、不再单独判定 Gemini 出口地区，Google/Gemini 网页统一走 AI 组（只保证网页能打开）；订阅源跨源重复节点自动去重（同名同参数只留一份），Linux 无 PyYAML 环境下也能去重。V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
+        'notes': release_notes(VERSION),
     }
+    if not info['notes']:
+        print('提示：CHANGELOG.md 里没有 %s 的条目，latest.json 的 notes 为空' % VERSION)
     lj = os.path.join(dist, 'latest.json')
     with open(lj, 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
