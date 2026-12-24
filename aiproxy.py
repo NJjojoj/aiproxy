@@ -75,8 +75,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.7'
-VERSION_LABEL = 'V1.1.7 正式版'
+VERSION = '1.1.9'
+VERSION_LABEL = 'V1.1.9 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -570,6 +570,20 @@ GEO_FIELDS = ('query', 'ipVersion', 'continent', 'continentCode', 'country', 'co
               'timezone', 'timezoneAbbr', 'utcOffset', 'isp', 'org', 'as', 'asFull', 'asn', 'asname',
               'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'colo', 'cf_loc', 'source', 'sourceMs')
 GEO_REFRESH_LOCK = threading.Lock()
+# 国别两位码 → 中文名，仅用于面板文案（「美国 US」比光一个 US 好认）。
+# 只收常用国家，其余码原样显示，不编造。
+GEO_CN = {
+    'US': '美国', 'CN': '中国', 'HK': '中国香港', 'TW': '中国台湾', 'MO': '中国澳门',
+    'SG': '新加坡', 'JP': '日本', 'KR': '韩国', 'IN': '印度', 'ID': '印度尼西亚',
+    'MY': '马来西亚', 'TH': '泰国', 'VN': '越南', 'PH': '菲律宾', 'AU': '澳大利亚',
+    'NZ': '新西兰', 'GB': '英国', 'IE': '爱尔兰', 'DE': '德国', 'FR': '法国',
+    'NL': '荷兰', 'BE': '比利时', 'CH': '瑞士', 'AT': '奥地利', 'SE': '瑞典',
+    'NO': '挪威', 'DK': '丹麦', 'FI': '芬兰', 'PL': '波兰', 'CZ': '捷克',
+    'RU': '俄罗斯', 'UA': '乌克兰', 'TR': '土耳其', 'IL': '以色列', 'AE': '阿联酋',
+    'SA': '沙特阿拉伯', 'CA': '加拿大', 'MX': '墨西哥', 'BR': '巴西', 'AR': '阿根廷',
+    'CL': '智利', 'CO': '哥伦比亚', 'ZA': '南非', 'NG': '尼日利亚', 'EG': '埃及',
+    'MG': '马达加斯加', 'SY': '叙利亚', 'IR': '伊朗', 'PK': '巴基斯坦', 'BD': '孟加拉国',
+}
 
 
 def _geo_str(v):
@@ -784,13 +798,149 @@ def geo_probe(opener, timeout=8):
         if not info.get('query'):
             continue
         cc = info.get('countryCode', '')
-        return ('出口 %s（按 IP 粗判）' % (cc or info['query'])), info
+        # 标明归属组：这里是「外网通用组」出口（ip-api.com 在 rules/ai-domains.txt 里是 @PROXY），
+        # 跟 AI 组出口不是同一个 IP；只写「出口 SG」会让主人以为 AI 组也在新加坡。
+        return (exit_geo_text(info, '外网组') or '外网组出口 %s（按 IP 粗判）' % (cc or info['query'])), info
     return '', {}
 
 
 def exit_geo_probe(opener, timeout=8):
     """兼容旧调用：只要文字摘要。"""
     return geo_probe(opener, timeout)[0]
+
+
+# ---------------------------------------------------------------- 出口 IP 回显（AI 组真实出口）
+# 2026-12-25 实测：chatgpt.com/cdn-cgi/trace 的 ip= 已改成返回 Cloudflare 任播地址
+# （2a06:98c1:3101:: / 2606:4700:7:: / 104.18.32.0 / 2607:6bc0::），拿它去查归属会得到
+# 「IP 归属 GB London / CA Montreal」这种与真实出口无关的国别，面板误报，且无法判断 IP 类型。
+# 改成直接取回显出来的真实出口 IP，再按 IP 查归属：国别、机房/住宅、代理标记都对应真实出口。
+ECHO_URLS = [
+    'https://api.ipify.org',      # 纯文本，只回 IPv4
+    'https://icanhazip.com',      # 纯文本，双栈
+    'https://api64.ipify.org',    # 纯文本，双栈
+    'http://myip.ipip.net',       # 纯文本带 ISP，IPv4
+]
+# 这三个域名在 rules/ai-domains.txt 里不带前缀 → 走 AI 组；ipify.org 的 AAAA 曾解析到内网地址，
+# 所以只取 IPv4 文本回显，避免经代理口连到不可达的 IPv6 上。
+IPV4_PAT = re.compile(r'\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b')
+# 内网 / 回环 / CGNAT 段不算出口：命中就当这次没拿到，别把 192.168.x 写进面板
+_PRIVATE_NETS = [
+    (0x0A000000, 0xFF000000), (0xAC100000, 0xFFF00000), (0xC0A80000, 0xFFFF0000),
+    (0x7F000000, 0xFF000000), (0x64400000, 0xFFC00000),
+]
+
+
+def _ip4_is_private(ip):
+    try:
+        a, b, c, d = (int(x) for x in ip.split('.'))
+    except Exception:
+        return True
+    n = (a << 24) | (b << 16) | (c << 8) | d
+    return any((n & mask) == net for net, mask in _PRIVATE_NETS)
+
+
+def echo_exit_ip(opener, timeout=8):
+    """经代理口取当前真实出口 IP（IPv4）；取不到返回空串。
+    并发打各家回显站：pick_best 每个候选节点都要探一次，串行逐个试会把验节点时间翻倍。
+    第一个有效结果为准（都是同一出口，谁先回都一样）。"""
+    def one(url):
+        try:
+            code, _ms, body = http_code_body(opener, url, timeout)
+        except Exception:
+            return ''
+        if code != 200 or not body:
+            return ''
+        m = IPV4_PAT.search(body)
+        if not m:
+            return ''
+        ip = m.group(0)
+        return '' if _ip4_is_private(ip) else ip
+    # 2026-12-25 改：拿到第一个有效结果就返回，剩下的慢站直接取消，不等它们。
+    # 原来用 with 块，退出时会 wait 全部线程——实测 api64.ipify.org 经代理 TLS 失败要拖 3 秒，
+    # 而优选阶段每个候选节点都要探一次，白等的那几秒会累加到整轮优选上。
+    ex = ThreadPoolExecutor(max_workers=len(ECHO_URLS))
+    try:
+        futs = [ex.submit(one, u) for u in ECHO_URLS]
+        for f in as_completed(futs):
+            try:
+                ip = f.result()
+            except Exception:
+                ip = ''
+            if ip:
+                return ip
+        return ''
+    except Exception:
+        return ''
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def ip_geo_info(ip, timeout=8):
+    """按指定 IP 查归属（走直连：这些站经 AI 组访问会超时，实测见 ai_exit_probe 说明）。"""
+    if not ip:
+        return {}
+    lookup = opener_direct()
+    deadline = time.time() + max(timeout, 1) * 2
+    for name, tpl in AI_GEO_IP_SOURCES:
+        if time.time() > deadline:
+            break
+        try:
+            code, ms, text = http_code_body(lookup, tpl % ip, timeout=timeout)
+            if code != 200:
+                continue
+            g = _geo_norm(GEO_PARSERS[name](json.loads(text)), name, ms)
+            if g.get('query') == ip and (g.get('countryCode') or g.get('isp') or g.get('org')):
+                return g
+        except Exception:
+            continue
+    return {}
+
+
+def geo_region_text(cc, detail=''):
+    """国别两位码 → 中文常用写法，用于面板文案；未知码原样返回。"""
+    c = str(cc or '').upper()
+    if not c:
+        return ''
+    cn = GEO_CN.get(c)
+    return ('%s %s' % (cn, c)) if cn else c
+
+
+def exit_geo_text(gi, group_label, code=''):
+    """出口摘要：归属库国别为准（现在拿的是真实出口 IP，不再有任播误判），
+    Cloudflare loc 不一致时括注出来。2026-12-25 前用 loc 优先，是因为旧 IP 来源是
+    Cloudflare 任播地址、归属库不可信；换成回显真实 IP 后归属库才可信。"""
+    gi = gi if isinstance(gi, dict) else {}
+    cc, loc = exit_codes(gi)
+    ip = gi.get('query') or ''
+    if not cc and not loc and not ip:
+        return ''
+    parts = [geo_region_text(cc or loc) or ip]
+    if cc and loc and cc != loc:
+        parts.append('Cloudflare 判定 %s' % loc)
+    elif not cc and loc:
+        parts.append('Cloudflare 判定')
+    detail = gi.get('city') or gi.get('isp') or gi.get('org') or ''
+    if detail:
+        # Cloudflare 网段：城市是 CF 边缘位置，不是落地机房位置，必须标出来
+        if exit_cf_edge(gi) and gi.get('city'):
+            detail += '（Cloudflare 边缘）'
+        parts.append(detail)
+    # 2026-12-25：带上 ASN。实测同一个「美国」出口，AS13335 是 Cloudflare WARP 落地，
+    # AS31898 是 Oracle 机房，AS201106 是 Spartan Host；只看城市和「机房出口」三者无法区分。
+    asn = str(gi.get('as') or gi.get('asname') or '').strip()
+    if asn and asn not in detail:
+        parts.append(asn[:32])
+    kind = exit_residential(gi)
+    if kind is not None:
+        parts.append('住宅出口' if kind else '机房出口')
+    txt = '%s出口 %s' % (group_label, ' · '.join(parts))
+    if ip:
+        txt += '（%s）' % ip
+    if code:
+        cc2, loc2 = exit_codes(gi)
+        if any(e and e != code for e in (cc2, loc2)):
+            txt += ' ← 与地区锁 %s 不符' % code
+    return txt
 
 
 AI_TRACE_URL = 'https://chatgpt.com/cdn-cgi/trace'
@@ -805,72 +955,63 @@ AI_GEO_IP_SOURCES = [
 
 
 def ai_geo_label(info):
-    """AI 出口摘要：判定国别以 Cloudflare loc 为准（AI 站点实际看到的），
-    IP 归属库只作参考。两者不一致时（Cloudflare 任播 IP 常被第三方库定位到别国）
-    文案按 loc 写，并把归属库结果放进括注，避免面板误报「实际不在锁定国」。
-    2026-12-24 主人截图反馈：loc=US、库=CA Montreal 时面板红框「应锁美国，实际不在该国」。"""
-    info = info if isinstance(info, dict) else {}
-    cc, loc = exit_codes(info)
-    eff = loc or cc
-    label = eff or info.get('query') or ''
-    if not label:
-        return ''
-    detail = info.get('city') or info.get('isp') or info.get('org') or ''
-    if loc and cc and cc != loc:
-        extra = 'Cloudflare 判定 · IP 归属 %s%s' % (cc, (' ' + detail) if detail else '')
-    elif eff:
-        extra = detail or '归属未取到'
-    else:
-        extra = '归属未取到'
-    return 'AI 出口 %s（%s）' % (label, extra)
+    """AI 组出口摘要。
+    2026-12-25 改口径：以前「国别以 Cloudflare loc 为准」，是因为 IP 来源是 trace 里的
+    `ip=`，而它已改成返回 Cloudflare 任播地址（实测 2a06:98c1:3101:: 等），归属库查的是
+    任播、不是节点真实出口，只能拿 loc 兜。现在改成用回显站取真实出口 IP 再查归属，
+    归属库重新可信：国别以归属库为准，loc 不一致时括注，两个视角都留痕。"""
+    return exit_geo_text(info, 'AI 组')
 
 
 def ai_exit_probe(opener, timeout=8):
-    """AI 组出口探测：经 AI 组访问 chatgpt.com 的 trace（AI 网站实际看到的出口），
-    再拿这个 IP 查归属。返回 (摘要, info)；失败返回 ('', {})，不覆盖上次结果。
+    """AI 组出口探测：取 AI 组真实出口 IP 并查归属。返回 (摘要, info)；
+    失败返回 ('', {})，不覆盖上次结果。
 
-    2026-12-23 主人要求「AI 网站看到的也要在美国」——判定口径以 trace 的 loc 为准：
-    loc 是 Cloudflare 依据真实出口判给 AI 网站的国别，比第三方 IP 库更接近站点看到的。
-    实测（2026-12-23 15:2x）所有归属查询站走 AI 代理都超时，只有直连才通，
-    所以归属查询改用直连；直连也拿不到时用 trace 的 loc 兜底，不把已知国别丢掉。"""
-    info = {}
-    try:
-        stc, _ms0, body = http_code_body(opener, AI_TRACE_URL, timeout=timeout)
-        m = re.search(r'^ip=([0-9a-fA-F.:]+)\s*$', body or '', re.M)
-        if stc != 200 or not m:
-            return '', {}
-        info['query'] = m.group(1)
-        m = re.search(r'^colo=([A-Za-z0-9]+)\s*$', body or '', re.M)
-        if m:
-            info['colo'] = m.group(1).upper()
-        # Cloudflare 判给本站点的国别（两位码），AI 网站看到的就是它
-        m = re.search(r'^loc=([A-Za-z]{2})\s*$', body or '', re.M)
-        if m:
-            info['cf_loc'] = m.group(1).upper()
-    except Exception:
+    两步走：
+    1) 经 AI 组打 chatgpt.com/cdn-cgi/trace，只取 loc/colo（AI 站点实际看到的国别与机房）。
+       注意 trace 的 `ip=` 已是 Cloudflare 任播地址，不能拿去查归属（2026-12-25 实测）。
+    2) 经 AI 组打出口 IP 回显站（rules/ai-domains.txt 里走 AI 组），拿真实出口 IP，
+       再按该 IP 查归属 —— 归属查询本身走直连（这些站经 AI 代理会超时，见 2026-12-23 实测）。"""
+    # 2026-12-25 改：trace 与回显站并发。两者互不依赖（trace 只要 loc/colo，IP 来自回显站），
+    # 原来串行做要等 trace 先返回，逐节点验证时每次多花一个 RTT 段。
+    trace = {}
+    box = {}
+
+    def do_trace():
+        try:
+            stc, _ms0, body = http_code_body(opener, AI_TRACE_URL, timeout=timeout)
+            if stc == 200 and body:
+                m = re.search(r'^colo=([A-Za-z0-9]+)\s*$', body, re.M)
+                if m:
+                    box['colo'] = m.group(1).upper()
+                # Cloudflare 判给本站点的国别（两位码），AI 网站看到的就是它
+                m = re.search(r'^loc=([A-Za-z]{2})\s*$', body, re.M)
+                if m:
+                    box['cf_loc'] = m.group(1).upper()
+        except Exception:
+            pass
+
+    def do_echo():
+        try:
+            box['ip'] = echo_exit_ip(opener, timeout)
+        except Exception:
+            pass
+
+    ths = [threading.Thread(target=do_trace, daemon=True), threading.Thread(target=do_echo, daemon=True)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join(timeout + 2)
+    trace = {'colo': box.get('colo', ''), 'cf_loc': box.get('cf_loc', '')}
+    trace = {k: v for k, v in trace.items() if v}
+    ip = box.get('ip', '')
+    if not ip:
         return '', {}
-    ip = info['query']
-    lookup = opener_direct()   # 归属查询走直连：这些站走 AI 代理全部超时（实测见函数说明）
-    try:
-        deadline = time.time() + max(timeout, 1) * 2
-        for name, tpl in AI_GEO_IP_SOURCES:
-            if time.time() > deadline:
-                break
-            try:
-                t0 = time.time()
-                code, ms, text = http_code_body(lookup, tpl % ip, timeout=timeout)
-                if code != 200:
-                    continue
-                g = _geo_norm(GEO_PARSERS[name](json.loads(text)), name, ms)
-                if g.get('query') == ip and (g.get('countryCode') or g.get('isp') or g.get('org')):
-                    g['colo'] = info.get('colo', '')
-                    g['cf_loc'] = info.get('cf_loc', '')
-                    info = g
-                    break
-            except Exception:
-                continue
-    except Exception:
-        pass
+    info = ip_geo_info(ip, timeout) or {'query': ip}
+    if trace.get('colo'):
+        info['colo'] = trace['colo']
+    if trace.get('cf_loc'):
+        info['cf_loc'] = trace['cf_loc']
     return ai_geo_label(info), info
 
 
@@ -935,7 +1076,11 @@ def remember_geo(res, st=None):
         if isinstance(gi, dict) and gi.get('query'):
             st['geo_info'] = merge_geo_info(st.get('geo_info'), gi)
             st['geo_time'] = int(time.time())
-        if res.get('_geo'):
+        if st.get('geo_info'):
+            # 标注归属组：这条查的是「外网通用组」出口（ip-api.com 在 rules/ai-domains.txt 里是 @PROXY），
+            # 与 AI 组出口是两个不同 IP。以前只写「出口 SG」，主人看面板以为 AI 也在新加坡。
+            st['exit_geo'] = exit_geo_text(st['geo_info'], '外网组') or res.get('_geo')
+        elif res.get('_geo'):
             st['exit_geo'] = res.get('_geo')
     except Exception:
         pass
@@ -1243,13 +1388,11 @@ def ai_lock_label(code):
 
 
 def exit_country(gi):
-    """一次出口探测结果里 AI 站点实际看到的国别：以 Cloudflare 的 loc 为准
-    （chatgpt.com/cdn-cgi/trace 的 loc，AI 站点的防护/CDN 也据此判定），
-    缺 loc 时才退回第三方 IP 库的 countryCode。2026-12-24 实测：Cloudflare 任播
-    IPv6 2606:4700:4408:: 被 ip-api 定位到 CA/Montreal，而 loc=US —— 第三方库对
-    任播地址的定位不可靠，不能拿它否决站点看到的国别。"""
+    """一次出口探测结果里节点真实出口的国别：以归属库为准（现在 IP 来源是回显站取到的
+    真实出口 IP，归属库定位可信），缺归属库才退回 Cloudflare loc。
+    2026-12-24 时是 loc 优先，因为那时 IP 来自 trace 的任播地址；2026-12-25 换源后口径反过来。"""
     gi = gi if isinstance(gi, dict) else {}
-    return str(gi.get('cf_loc') or gi.get('countryCode') or '').upper()
+    return str(gi.get('countryCode') or gi.get('cf_loc') or '').upper()
 
 
 def exit_codes(gi):
@@ -1259,13 +1402,15 @@ def exit_codes(gi):
 
 
 def lock_mismatch(gi, code):
-    """出口与锁定地区不符：以 Cloudflare loc（AI 网站看到的）为准，loc 缺失才看归属库；
-    归属库与 loc 冲突时不参与否决（任播 IP 常被第三方库定位到别国）。"""
+    """出口与锁定地区不符：归属库国别与 Cloudflare loc 任一已知且不等于锁定地区 → 不符。
+    两个源现在都对着真实出口（归属库查的是回显站取到的真实出口 IP，loc 是 Cloudflare
+    按实际接入判的），任一不符都当不符 —— 主人要的是「AI 网站看到的也在该国」，
+    宁可少一个候选，也不能放过「IP 注册 US、实际路由到欧洲」的节点。
+    两个源都缺时才不否决（探不到不等于不符，交给端点验证兜）。"""
     if not code:
         return False
     cc, loc = exit_codes(gi)
-    eff = loc or cc
-    return bool(eff and eff != code)
+    return any(e and e != code for e in (cc, loc))
 
 
 def name_in_region(name, code):
@@ -1277,6 +1422,51 @@ def name_in_region(name, code):
         return bool(re.search(pat, str(name), re.I))
     except re.error:
         return False
+
+
+# ---------------------------------------------------------------- 出口 IP 类型（机房 / 住宅）
+# 2026-12-25 主人实测：Capy 免费档不只看国别，还看数据中心 IP——出口 loc=US 但
+# 209.141.54.235（FranTech 机房，ip-api 标 proxy=true hosting=true）仍报 Region unsupported。
+# 所以选节点时在「国别对」之上再叠一层「IP 类型」，住宅出口优先。
+RESIDENTIAL_NAME_PAT = re.compile(r'住宅|Residential', re.I)
+
+
+def node_is_residential(name):
+    """自建住宅出口节点：名字带「住宅 / Residential」（run/custom_nodes.json 里人工标注，可信度高于地区码）。"""
+    if not name:
+        return False
+    try:
+        return bool(RESIDENTIAL_NAME_PAT.search(str(name)))
+    except re.error:
+        return False
+
+
+def exit_cf_edge(gi):
+    """出口是否落在 Cloudflare 自家网段（AS13335）。2026-12-25 实测：
+    #64 的回显 IP 是 172.67.72.0 / 104.26.0.0，归属库报 Newark / San Francisco —— 那是 CF 边缘
+    节点的位置，不是这台节点的机房位置；这类节点是 WARP 落地，城市不可当落地城市用。"""
+    gi = gi if isinstance(gi, dict) else {}
+    s = ' '.join(str(gi.get(k) or '') for k in ('as', 'asFull', 'asname', 'isp', 'org')).lower()
+    return 'as13335' in s or 'cloudflare' in s
+
+
+def exit_residential(gi):
+    """出口 IP 是否住宅：ip-api 的 proxy 与 hosting 都为 false 才算住宅；
+    这两字段没取到时（走了别的归属源）返回 None = 未知，既不当住宅优先也不否决。"""
+    gi = gi if isinstance(gi, dict) else {}
+    # 注意：探测结果经 _geo_norm → _geo_str 统一转成了字符串，这里拿到的是 'true'/'false' 而不是布尔，
+    # 直接写 `is True` 会永远判不中（2026-12-25 实测踩过）。统一按字符串小写比对。
+    def _flag(v):
+        if v is True or v is False:
+            return v
+        s = str(v).strip().lower() if v is not None else ''
+        return True if s == 'true' else (False if s == 'false' else None)
+    p, h = _flag(gi.get('proxy')), _flag(gi.get('hosting'))
+    if p is True or h is True:
+        return False            # 任一项标了代理/机房即视为数据中心出口
+    if p is False and h is False:
+        return True
+    return None                 # 字段缺失（别的归属源）→ 未知
 
 
 # ---------------------------------------------------------------- 进程管理
@@ -3059,7 +3249,9 @@ GROUP_TYPES = {'Direct', 'Reject', 'RejectDrop', 'Selector', 'URLTest', 'Fallbac
 
 
 _ALL_NODES = {'t': 0.0, 'v': None}
-ALL_NODES_TTL = 2.0     # 秒；/providers/proxies 实测 47–50ms，status 每次重采 + 代理页 6s 轮询都要它
+ALL_NODES_TTL = 5.0     # 秒；/providers/proxies 实测 47–50ms。2026-12-25 由 2s 放宽到 5s：
+                        # 页面 2.5s 轮询 + 代理页 6s 轮询，2s TTL 几乎每轮都要穿透一次内核；
+                        # 切节点 / 测速完成后都会显式 all_nodes_invalidate()，不会读到旧值。
 
 
 def all_nodes():
@@ -3137,7 +3329,9 @@ def test_all_delays(workers=8, timeout=None, group=None):
         except Exception:
             pass
     if group_ok:
-        # group 接口返回后，provider 里的 history/alive 已被内核更新；重新读一遍拿准确状态
+        # group 接口返回后，provider 里的 history/alive 已被内核更新；重新读一遍拿准确状态。
+        # 2026-12-25：TTL 放宽到 5 秒后这里必须显式失效，否则测速够快时会读到缓存里的旧 history。
+        all_nodes_invalidate()
         try:
             fresh = {n['name']: n for n in all_nodes()}
         except Exception:
@@ -3310,6 +3504,13 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     cand = alive[:max(top, scan)]
     if lock:
         cand = alive[:]          # 地区锁下候选本来就少，全验一遍，别被 top/scan 截断
+        # 住宅出口优先验、优先入选：Capy 等服务除国别还看数据中心 IP，机房 US 节点 loc=US 也会被拒。
+        # 排序只把住宅提到前面，不动延迟次序；住宅节点全都验不过时自然落到机房节点（兜底不变）。
+        res_first = [n for n in cand if node_is_residential(n['name'])]
+        if res_first:
+            cand = res_first + [n for n in cand if not node_is_residential(n['name'])]
+            if verbose:
+                print('住宅出口节点 %d 个，优先验证（其余 %d 个排后）' % (len(res_first), len(cand) - len(res_first)))
     if not cand:
         if verbose:
             print('没有存活节点。')
@@ -3323,16 +3524,16 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         select_node(n['name'])
         res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
         ok = node_ok_for_ai(res, checks_ai)
-        exit_cc = ''
-        exit_loc = ''
         gi = res.get('_ai_geo_info') or {}
+        exit_cc, exit_loc = exit_codes(gi)
+        exit_res = exit_residential(gi)
+        reject = ''
         if lock:
             # 名字筛不掉「名写 US、出口却是 FR/DE」的节点，这里按真实出口复核：
-            # 归属库国别 + Cloudflare loc（AI 网站看到的就是 loc）任一已知且不等于锁定地区 → 否决
-            # （不写黑名单，是地区不符不是节点坏）。
-            gi = res.get('_ai_geo_info') or {}
-            exit_cc, exit_loc = exit_codes(gi)
+            # 归属库国别（回显站取到的真实出口 IP 的归属）+ Cloudflare loc 任一已知且
+            # 不等于锁定地区 → 否决（不写黑名单，是地区不符不是节点坏）。
             if lock_mismatch(gi, lock):
+                reject = '与地区锁 %s 不符' % lock
                 ok = False
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_ai[i][0].split(' ')[0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai)
@@ -3340,24 +3541,42 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             line += '  ← Claude %s' % (res.get('_claude_note') or res.get('_claude'))
         if lock:
             parts = []
-            if exit_loc:
-                parts.append('loc %s' % exit_loc)
-            if exit_cc and exit_cc != exit_loc:
-                parts.append('库 %s' % exit_cc)
-            line += '  ← 出口 %s' % (' '.join(parts) if parts else '未知')
+            if exit_cc:
+                parts.append(geo_region_text(exit_cc))
+            if exit_loc and exit_loc != exit_cc:
+                parts.append('CF %s' % exit_loc)
+            city = gi.get('city') or ''
+            if city:
+                parts.append(city + '（CF 边缘）' if exit_cf_edge(gi) else city)
+            # ASN 决定这个出口「是谁家的」：Cloudflare(AS13335) 是 WARP 落地，
+            # Oracle/AWS/等是机房直出，住宅 ISP 才算家宽。只看城市分不出这些差别。
+            asn = str(gi.get('as') or gi.get('asname') or gi.get('isp') or '').strip()
+            if asn:
+                parts.append(asn[:28])
+            if exit_res is not None:
+                parts.append('住宅' if exit_res else '机房')
+            ip = gi.get('query') or ''
+            if ip:
+                parts.append(ip)
+            if reject:
+                parts.append(reject)      # 2026-12-25：否决原因并入出口行，原来重复打印两段「出口 …」
+            line += '  ← 出口 %s' % (' · '.join(parts) if parts else '未知')
         if verbose:
             print(line)
         if ok:
             n['verify'] = {k: list(v) for k, v in res.items()}
             n['exit_cc'] = exit_cc or exit_loc
+            n['res_exit'] = exit_res
             passed.append(n)
             st['bad'].pop(n['name'], None)
             if len(passed) >= want:
                 break
         else:
-            if not (lock and lock_mismatch(gi if lock else {}, lock)):
-                st['bad'][n['name']] = int(time.time())
-                save_state()
+            # 出口地区不符也进黑名单：这类节点名字写着 US、真实出口却是 SG/DE/ID/NL，
+            # 延迟往往最低（实测 411 只有 73ms，排在候选第一位），不封就每轮优选都要先把它验一遍再否决。
+            # 2026-12-25 实测 7 个候选里 3 个是这种。BAD_TTL(30 分钟) 到期自动释放，不会永久封杀。
+            st['bad'][n['name']] = int(time.time())
+            save_state()
     if not passed:
         # 退回自动选择
         select_node(GROUP_AUTO)
@@ -3375,7 +3594,9 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
             if verbose:
                 print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
-        passed.sort(key=lambda x: (-x['kbps'], x['delay']))
+        # 住宅出口排在机房出口前面：Capy 一类服务拒数据中心 IP，loc=US 的机房节点再快也用不了。
+        # 同一类型内仍按吞吐→延迟排，行为与原来一致（不锁地区时 res_exit 恒为 None，排序完全不变）。
+        passed.sort(key=lambda x: (x.get('res_exit') is not True, -x['kbps'], x['delay']))
         chosen = passed[0]
         select_node(chosen['name'])
     # 最终节点全量复验（6 个端点），结果进 status / 控制台
@@ -3385,14 +3606,19 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     remember_geo(full, st)
     remember_ai_geo(full, st)
     st['pinned'] = chosen['name']
-    st['backup'] = [n['name'] for n in passed[1:4]]
+    st['backup'] = [n['name'] for n in passed[1:4]]   # passed 已按住宅优先重排，备用节点同样住宅优先
     save_state()
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:4] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
         print('已固定节点：%s（%dms%s）%s  共验证 %d 个' % (chosen['name'], chosen['delay'],
               (', %d KB/s' % chosen['kbps']) if 'kbps' in chosen else '', extra, verified))
-        if st.get('exit_geo'):
-            print('出口地区：%s' % st['exit_geo'])
+        if chosen.get('res_exit') is not None:
+            print('出口 IP 类型：%s' % ('住宅（非数据中心）' if chosen['res_exit'] else '机房/数据中心'))
+        # 2026-12-25：这里原来打 st['exit_geo']（外网组出口），AI 优选后显示「印度尼西亚 Batam」
+        # 会让人误以为 AI 组走了印尼。两组分别打，文案本身已带「AI 组出口 / 外网组出口」前缀。
+        for k in ('ai_exit_geo', 'exit_geo'):
+            if st.get(k):
+                print(st[k])
         if st.get('claude_region') in ('region', 'challenge'):
             print('注意：这个节点的 claude.ai 仍被拒/被 Cloudflare 拦（%s），订阅里没有更好的节点了。' % st['claude_region'])
     return chosen
@@ -3804,23 +4030,66 @@ def port_owner(port):
     if hit and now - hit[0] < 5:
         return hit[1]
     ans = ''
-    pid = ''
-    for ln in _run_capture(['netstat', '-ano', '-p', 'TCP']).splitlines():
-        parts = ln.split()
-        if len(parts) >= 5 and parts[0].upper() == 'TCP' and parts[3].upper() == 'LISTENING':
-            if parts[1].endswith(':%d' % port) and (parts[1].startswith('127.0.0.1:') or parts[1].startswith('0.0.0.0:') or parts[1].startswith('[::]:')):
-                pid = parts[4]
-                break
+    # 2026-12-25 性能：先问 iphlpapi.GetExtendedTcpTable（本机实测 0.14ms，netstat+tasklist 60ms）。
+    # 拿不到再退回 netstat，行为与原来完全一致。
+    pid = _listen_pid_fast(port)
+    if not pid:
+        for ln in _run_capture(['netstat', '-ano', '-p', 'TCP']).splitlines():
+            parts = ln.split()
+            if len(parts) >= 5 and parts[0].upper() == 'TCP' and parts[3].upper() == 'LISTENING':
+                if parts[1].endswith(':%d' % port) and (parts[1].startswith('127.0.0.1:') or parts[1].startswith('0.0.0.0:') or parts[1].startswith('[::]:')):
+                    pid = parts[4]
+                    break
     if pid:
-        for ln in _run_capture(['tasklist', '/FI', 'PID eq %s' % pid, '/FO', 'CSV', '/NH']).splitlines():
-            f = [x.strip('"') for x in ln.split('","')]
-            if len(f) >= 2:
-                ans = '%s(pid %s)' % (f[0], pid)
-                break
-        if not ans:
-            ans = 'pid %s' % pid
+        pname = _proc_name(pid)
+        ans = ('%s(pid %s)' % (pname, pid)) if pname else ('pid %s' % pid)
     _PORT_OWNER_CACHE[port] = (now, ans)
     return ans
+
+
+def _proc_name(pid):
+    """PID → 进程名；查不到返回 ''。OpenProcess 一次即可，不再起 tasklist 子进程。"""
+    try:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return ''
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            size = ctypes.c_ulong(len(buf))
+            if ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value.rsplit('\\', 1)[-1]
+            return ''
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    except Exception:
+        return ''
+
+
+def _listen_pid_fast(port):
+    """127.0.0.1/0.0.0.0/[::]:port 的监听 PID，走 iphlpapi 一次拿全表（实测 0.14ms）。
+    失败或不支持时返回 ''，调用方退回 netstat 解析。"""
+    try:
+        iphlp = ctypes.windll.iphlpapi
+        size = ctypes.c_ulong(0)
+        iphlp.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 3, 0)   # AF_INET, TCP_TABLE_OWNER_PID_LISTENER
+        if not size.value:
+            return ''
+        buf = ctypes.create_string_buffer(size.value)
+        if iphlp.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 3, 0) != 0:
+            return ''
+        n = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ulong))[0]
+        base = ctypes.addressof(buf) + ctypes.sizeof(ctypes.c_ulong)
+        # MIB_TCPROW_OWNER_PID：dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid（各 4 字节）
+        ROW = ctypes.c_ulong * 6
+        for i in range(n):
+            row = ROW.from_address(base + i * ctypes.sizeof(ROW))
+            lport = ((row[2] & 0xFF) << 8) | ((row[2] >> 8) & 0xFF)      # 端口按网络字节序存放
+            if lport == int(port):
+                return str(row[5])
+        return ''
+    except Exception:
+        return ''
 
 
 def sysproxy_info():
@@ -4163,12 +4432,21 @@ def status_invalidate():
 
 
 def _group_nows(names):
-    """一次 GET /proxies 拿全各组当前节点。原来每组各发一次 /proxies/<组>，状态轮询一次打 3 发。"""
+    """取各组当前节点（now）。
+    2026-12-25 性能实测：GET /proxies 一次拿全表 197KB、5.9ms；改成每组各打 /proxies/<组> 并发，
+    响应只 11KB + 27KB、2.4ms —— 只为拿 now 却拖 197KB 全表太亏。并发发，单组失败不影响其它组。"""
     out = {n: '' for n in names}
-    r = api('GET', '/proxies', timeout=10)
-    for name, p in (r.get('proxies') or {}).items():
-        if name in out and p.get('type') in GROUP_TYPES:
-            out[name] = p.get('now', '')
+
+    def one(name):
+        r = api('GET', '/proxies/%s' % q(name), timeout=10)
+        return name, ((r.get('now') or '') if isinstance(r, dict) else '')
+    try:
+        with ThreadPoolExecutor(max_workers=len(names) or 1) as ex:
+            for name, now in ex.map(one, names):
+                if name in out:
+                    out[name] = now
+    except Exception:
+        pass
     return out
 
 
@@ -4486,7 +4764,7 @@ def cmd_pack():
     info = {
         'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'notes': 'V1.1.7：AI 出口国别判定改以 chatgpt.com trace 的 Cloudflare loc 为准（AI 站点实际看到的），第三方 IP 归属库仅作参考——修复 Cloudflare 任播 IPv6 被 ip-api 定位到 CA/Montreal 时面板误报「应锁 美国，实际不在该国」红框；面板「国家/地区」同步按 loc 显示并标注 IP 归属库冲突。V1.1.6：固定节点失效自愈闭环——启动（含内核已运行）、热重载、看门狗都会核对固定节点是否仍在组成员里，失效即自动重选（AI 组仍走 US 锁与真实出口复核）；修复看门狗外网组隔轮验证被 AI 成功分支 continue 跳过、长期不跑的问题；订阅源 YAML 语法损坏时保留旧缓存不覆盖；/api/select 与 CLI select 统一排除 message 误判（不存在的节点不再显示切换成功）；保活脚本不再硬编码节点名，改为读取当前 pinned 并在缺失时调用 AI 优选。V1.1.4：去掉 Google/Gemini 专项优化——不再建 AI-Google 地区专组、不再单独判定 Gemini 出口地区，Google/Gemini 网页统一走 AI 组（只保证网页能打开）；订阅源跨源重复节点自动去重（同名同参数只留一份），Linux 无 PyYAML 环境下也能去重。V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
+        'notes': 'V1.1.9：性能与出口可见性——出口探测不再逐站等慢源（四个回显站并发取首个有效 IPv4，trace 与回显并发，单次探测 3.5s → 约 1.0s）；系统代理监听者查询改走 iphlpapi.GetExtendedTcpTable（60ms → 0.13ms，并补回进程名）；状态接口各组当前节点改并发查单组（少拉 197KB 全表）；节点清单缓存 2s → 5s（60 秒轮询总开销降 42%）；出口文案补 ASN 与住宅/机房标记，Cloudflare 网段出口标注「Cloudflare 边缘」（这类节点的城市是 CF 边缘位置，不是落地机房）；AI 优选日志不再重复打印否决原因，末尾分别打印 AI 组与外网组出口。V1.1.8：AI 出口判定改用真实出口 IP——原用 chatgpt.com/cdn-cgi/trace 的 ip= 字段，而它现在返回 Cloudflare 任播地址（实测 2a06:98c1:3101:: 等），归属库查的是任播、不是节点出口，导致面板长期把美国节点报成「IP 归属 GB London / CA Montreal」；改为经 AI 组访问出口 IP 回显站（api.ipify.org / icanhazip.com / api64.ipify.org / myip.ipip.net）取真实出口 IP 再查归属，国别以归属库为准、Cloudflare loc 不一致时括注；lock_mismatch 改为归属库与 loc 任一不符即否决；看门狗每轮按真实出口复核固定节点，出口漂走立刻重选；pinned 与内核实际选中节点对账，以内核为准。V1.1.7：AI 出口国别判定改以 chatgpt.com trace 的 Cloudflare loc 为准（AI 站点实际看到的），第三方 IP 归属库仅作参考——修复 Cloudflare 任播 IPv6 被 ip-api 定位到 CA/Montreal 时面板误报「应锁 美国，实际不在该国」红框；面板「国家/地区」同步按 loc 显示并标注 IP 归属库冲突。V1.1.6：固定节点失效自愈闭环——启动（含内核已运行）、热重载、看门狗都会核对固定节点是否仍在组成员里，失效即自动重选（AI 组仍走 US 锁与真实出口复核）；修复看门狗外网组隔轮验证被 AI 成功分支 continue 跳过、长期不跑的问题；订阅源 YAML 语法损坏时保留旧缓存不覆盖；/api/select 与 CLI select 统一排除 message 误判（不存在的节点不再显示切换成功）；保活脚本不再硬编码节点名，改为读取当前 pinned 并在缺失时调用 AI 优选。V1.1.4：去掉 Google/Gemini 专项优化——不再建 AI-Google 地区专组、不再单独判定 Gemini 出口地区，Google/Gemini 网页统一走 AI 组（只保证网页能打开）；订阅源跨源重复节点自动去重（同名同参数只留一份），Linux 无 PyYAML 环境下也能去重。V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
     }
     lj = os.path.join(dist, 'latest.json')
     with open(lj, 'w', encoding='utf-8') as f:
@@ -5921,6 +6199,18 @@ def watchdog(interval=None, verbose=True):
                     if verbose:
                         print('[看门狗] %s AI 固定节点 %r 已不在 %s 组成员里（订阅已变），立即重选'
                               % (time.strftime('%H:%M:%S'), pg, GROUP))
+                else:
+                    # 固定节点对账：state 里的 pinned 与内核实际选中（now）不一致时以内核为准。
+                    # 2026-12-25 实测：手工改 state 的 pinned 后内核仍停在旧节点，面板显示 pinned、
+                    # 实际流量走 now，两边长期背离，看门狗却拿 pinned 的名字报「出口不符」。
+                    kp = (r.get('now') if isinstance(r, dict) else '') or ''
+                    if kp and kp != pg and isinstance(allm, list) and kp in allm:
+                        st0['pinned'] = kp
+                        save_state()
+                        if verbose:
+                            print('[看门狗] %s 固定节点记录 %r 与内核实际 %r 不一致，按内核回写'
+                                  % (time.strftime('%H:%M:%S'), pg, kp))
+                        pg = kp
             if gg:
                 r = api('GET', '/proxies/%s' % q(GROUP_G), timeout=10)
                 allm = r.get('all') if isinstance(r, dict) else None
@@ -5933,6 +6223,7 @@ def watchdog(interval=None, verbose=True):
             # ---- AI 组 ----
             ai_ok = False
             cnote = ''
+            exit_bad = False
             if not repin_ai:
                 checks_ai = verify_targets('ai')
                 cidx_ai = core_indices('ai', checks_ai)
@@ -5940,12 +6231,24 @@ def watchdog(interval=None, verbose=True):
                 # （2026-12-15 主人定：面板验证不要一直跑，免得每 5 分钟都去敲各个 AI 站点的门）
                 qi = next((i for i, t in enumerate(checks_ai) if '204' in t[1] or 'gstatic' in t[1]), 0)
                 quick = verify_via_proxy([qi], timeout=12, checks=checks_ai)
+                # 轻探测只证明「通网」，不证明出口国别。地区锁开启时每轮再用 chatgpt.com trace
+                # 复核一次当前固定节点的真实出口：2026-12-25 实测节点名写 US、出口却是 SG 时，
+                # 204 与 claude.ai 都照过，节点被判健康、永远不会被换掉，AI 站点地区限制持续报错。
+                # verify_via_proxy 打 204 的同时已带回 _ai_geo_info，这里只是多读一次结果，不额外发请求。
+                lock_code = ai_lock_code()
+                if lock_code:
+                    qgi = quick.get('_ai_geo_info') or {}
+                    if lock_mismatch(qgi, lock_code):
+                        exit_bad = True
+                        if verbose:
+                            print('[看门狗] %s 固定节点 %r 真实出口 %s，与地区锁 %s 不符，立即重选' % (
+                                time.strftime('%H:%M:%S'), st0.get('pinned') or '', exit_country(qgi), lock_code))
                 if quick.get(checks_ai[qi][0], (0, 0))[0]:
                     # 轻探测只证明「通网」；地区被拒 / 被 Cloudflare 拦的节点 204 也照样过，所以每轮再补一次 claude.ai 探测
                     cr = ''
                     if any('claude.ai' in t[1] for t in checks_ai):
                         cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
-                    if cr not in ('region', 'challenge'):
+                    if cr not in ('region', 'challenge') and not exit_bad:
                         fails = 0
                         st = state()
                         st['claude_region'] = cr
@@ -5953,7 +6256,7 @@ def watchdog(interval=None, verbose=True):
                         remember_ai_geo(quick, st)
                         save_state()
                         ai_ok = True
-                if not ai_ok:
+                if not ai_ok and not exit_bad:
                     res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
                     if node_ok_for_ai(res, checks_ai):
                         fails = 0
@@ -5977,13 +6280,14 @@ def watchdog(interval=None, verbose=True):
                                 '  '.join('%s=%s' % (checks_ai[i][0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai),
                                 ('  ← Claude ' + cnote) if cnote else '',
                                 '  （连续两次将自动重选）' if fails >= 2 else ''))
-            if (repin_ai or fails >= 2) and _busy('watchdog'):
+            if (repin_ai or exit_bad or fails >= 2) and _busy('watchdog'):
                 try:
                     st = state()
                     pinned = st.get('pinned') or ''
                     if repin_ai:
                         st['pinned'] = ''
                     elif pinned:
+                        # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
                         st['bad'][pinned] = int(time.time())
                     save_state()
                     print('[看门狗] 重新优选节点…')
