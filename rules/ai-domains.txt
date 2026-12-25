@@ -244,3 +244,19 @@ metaaivm.com
 @DIRECT musetransfer.com
 @DIRECT muselink.cc
 @DIRECT tezign.com
+# Capy.ai —— 2026-12-25 02:50 实测：直连 200/3.23s，经 7898 出镜 200/1.88s；按主人要求加入 AI 组
+capy.ai
+# Capy 桌面客户端更新源（electron-updater generic provider，CloudFront）：直连不通、经代理 000/TLS 握手失败，2026-12-25 03:54 实测需走 PROXY 组
+@PROXY d1lfowv2t69uz0.cloudfront.net
+
+# Cloudflare Workers 订阅/API 域：2026-12-25 实测本地与内核 DNS 均被污染（阿里/腾讯 DoH 对 *.workers.dev 返回 Facebook 段 31.13.x / 185.60.x），只有经代理远端解析才拿得到真实 Cloudflare IP
+@PROXY workers.dev
+# 出口 IP 回显（自诊断用）：2026-12-25 加。chatgpt.com/cdn-cgi/trace 的 ip= 已改为返回 Cloudflare 任播地址
+# （实测 2a06:98c1:3101:: / 2606:4700:7:: / 104.18.32.0 / 2607:6bc0::），不能再用来查节点真实出口 IP 与 IP 类型。
+# 这三个回显站点走 AI 组，程序用它取真实出口 IP；不带 @ 前缀即默认 AI 组。
+ipify.org
+icanhazip.com
+myip.ipip.net
+
+# Sider AI 助手（sider.ai）：2026-12-25 主人反馈直连打不开（DNS 被污染到 63.176.x 超时），走 AI 组
+sider.ai
