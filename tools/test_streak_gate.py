@@ -76,7 +76,7 @@ class StreakGateTest(unittest.TestCase):
         self.selects.append((name, group))
         self.cur = name
 
-    def _fake_verify(self, indices=None, timeout=12, checks=None, group='ai'):
+    def _fake_verify(self, indices=None, timeout=12, checks=None, group='ai', light=False):
         # 仿生产形态：值是 (状态码, 毫秒) 元组，不含 '_ok'（pick_best 会把 res 原样存进 n['verify']）
         return dict(self.verify_results.get(self.cur, {'t1': (200, 50)}))
 

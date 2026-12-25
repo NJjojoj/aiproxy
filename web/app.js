@@ -460,12 +460,25 @@ function renderHome(light) {
   const sig = [s.running, s.pinned, s.selected, s.mode, s.busy, s.sysproxy && s.sysproxy.enabled, s.autostart, s.nodes_alive, s.nodes_total,
     JSON.stringify(s.tun || {}), JSON.stringify(s.dns || {}), JSON.stringify(s.last_verify), JSON.stringify(s.global_verify || {}), s.watchdog_ok, s.watch_interval, s.uptime >= 60 ? Math.floor(s.uptime / 60) : 0,
     s.port, s.rules_count, s.core_version, s.claude_region || '', s.exit_geo || '', JSON.stringify(s.sys_info || {}),
+    JSON.stringify(s.alerts || []), JSON.stringify(s.stats_today || {}), s.global_pinned || '', s.global_selected || '',
+    JSON.stringify(s.ai_geo_info || {}), JSON.stringify(s.geo_info || {}), s.ai_exit_geo || '',
     UI_targets && UI_targets.ai ? UI_targets.ai.map(t => t.name + (t.core ? '+' : '-')).join(',') : '',
-    UI_targets && UI_targets.global ? UI_targets.global.map(t => t.name).join(',') : '', UI.dnsCheckStamp || 0].join('|');
+    UI_targets && UI_targets.global ? UI_targets.global.map(t => t.name + (t.core ? '+' : '-')).join(',') : '', UI.dnsCheckStamp || 0].join('|');
   if (light && sig === UI.homeSig) { const u = $('#home-uptime'); if (u) u.textContent = fmtDur(s.uptime); return; }
   UI.homeSig = sig;
   const running = s.running, mode = s.mode || 'rule', sp = s.sysproxy || {};
   const nodeLine = s.pinned ? '已固定' : (s.selected ? 'AI 组当前 ' + groupLabelZh(s.selected) + '（自动）' : '—');
+  const alerts = s.alerts || [], st = s.stats_today || {};
+  const src = st.alive_by_source || {}, reg = st.alive_by_region || {};
+  const hasStats = st.alive_total != null || st.ai_core_pass != null || st.global_sens_pass != null;
+  const gtv = (UI_targets && UI_targets.global) || [];
+  const sensTv = gtv.filter(t => !t.core);
+  const sensOk = sensTv.filter(t => { const r = (s.global_verify || {})[t.name]; return r && r[0] > 0; }).length;
+  const extName = s.global_pinned || s.global_selected || '—';
+  const extGeo = s.exit_geo || '';
+  const regTop = Object.entries(reg).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => esc(k) + ' ' + v).join(' · ');
+  const srcLine = Object.entries(src).map(([k, v]) => esc(k) + ' ' + v).join(' · ');
+  const dnsOn = !!(s.dns && s.dns.fake_ip);
   el.innerHTML = `
   <div class="home-dash">
   <div class="card hero-bar chart-card hd-hero">
@@ -473,6 +486,7 @@ function renderHome(light) {
       <div class="herobar-node">
         <span class="dot ${running ? 'on' : ''}"></span>
         <div class="node" title="${esc(s.pinned || s.selected || '')}">${running ? esc(s.pinned || s.selected || '自动选择中…') : '未运行'}</div>
+        ${s.ai_lock ? '<span class="geo-tag" style="' + (s.ai_lock_ok ? '' : 'color:#e5484d;border-color:#e5484d') + '">' + (s.ai_lock_ok ? '已锁 ' : '⚠ 应锁 ') + esc(s.ai_lock_label || s.ai_lock) + '</span>' : ''}
       </div>
       <div class="rate">
         <div class="r"><b id="rate-down">0 B/s</b><span>下载 ↓</span></div>
@@ -491,48 +505,33 @@ function renderHome(light) {
     <div class="chart-head"><span id="chart-peak">峰值 —</span><span class="mut chart-legend">最近 2 分钟 · <i class="lg down"></i>下载 <i class="lg up"></i>上传</span></div>
     <canvas class="chart" id="chart"></canvas>
   </div>
-  <div class="card hd-dns"><h2>DNS <span class="right"><span class="pill ${s.dns && s.dns.fake_ip ? 'on' : ''}">${s.dns && s.dns.fake_ip ? 'fake-ip 已开' : 'fake-ip 已关'}</span><button class="btn sm" data-act="dns-check" ${running ? '' : 'disabled'} title="向内核 DNS 监听口发真实查询：AI 登录域名应回 198.18.x.x 假 IP，其余回真实 IP">检测解析</button></span></h2>
-    <div class="dns-row">
-      <div class="dns-item">
-        <b>AI 域名走假 IP</b>
-        <span class="mut" title="${s.dns && s.dns.fake_ip ? 'Muse · ChatGPT · Claude · Gemini 登录域名用 198.18.x.x 假 IP，其余域名真实解析' : '已关闭：全部域名真实解析，登录/注册时可能暴露 DNS'}">${s.dns && s.dns.fake_ip ? '仅 AI 登录域名走假 IP' : '已关：全部真实解析'}</span>
-        <button class="switch ${s.dns && s.dns.fake_ip ? 'on' : ''}" data-act="dns-fakeip" data-on="${s.dns && s.dns.fake_ip ? '0' : '1'}" title="开/关 fake-ip（仅 AI 登录/注册域名，改完需重启内核生效）&#10;白名单：${esc(((s.dns && s.dns.fake_ip_domains) || []).join('  '))}"></button>
-      </div>
-      <div class="dns-item">
-        <b>上游 DNS</b>
-        <input class="input" id="home-dns" placeholder="留空用默认（阿里 / 腾讯 DoH）" value="${esc(((s.dns && s.dns.nameserver) || []).join(', '))}">
-        <button class="btn sm primary" data-act="dns-save" title="保存 DNS（重启内核生效）">保存</button>
-      </div>
-    </div>
-    <div class="dns-res" id="home-dns-res">${dnsCheckHtml()}</div>
-  </div>
-  <div class="grid g-2">
-    <div class="card hd-tests"><h2>网站测试 <span class="right"><button class="btn sm" data-act="nav" data-page="tests">查看详情</button></span></h2>
-      ${webTestHtml(s)}
-    </div>
-    <div class="card hd-ip"><h2>IP 信息 <span class="right"><span class="mut" id="hs-geo-time">${(s.ai_geo_time || s.geo_time) ? (s.ai_geo_time ? 'AI 出口更新于 ' : '更新于 ') + ago(s.ai_geo_time || s.geo_time) : ''}</span>${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<button class="btn sm" data-act="geo-refresh" title="只刷新出口 IP 归属，不跑节点验证、不换节点" ${running ? '' : 'disabled'}>刷新</button></span></h2>
-      <div id="hs-geo">${geoCardHtml(s, true)}</div>
-    </div>
-    <div class="card hd-kernel"><h2>内核信息</h2>
-      <div class="geo-kv">
-        <b>内核版本</b><span class="mono">${esc(s.core_version || '—')}</span>
-        <b>应用版本</b><span>${esc(s.app_label || s.app_version || '—')}</span>
-        <b>运行状态</b><span>${running ? '<span class="ok">运行中</span> · 已运行 <span id="hs-uptime">' + fmtDur(s.uptime) + '</span>' : '<span class="mut">未运行</span>'}</span>
-        <b>端口</b><span class="mono">代理 ${s.port} · API ${s.api_port || '—'} · 控制台 ${s.web_port || '—'}</span>
-        <b>节点</b><span>${s.nodes_alive}/${s.nodes_total} 存活${s.pinned ? ' · 已固定 ' + esc(s.pinned) : (s.selected ? ' · 当前 ' + esc(s.selected) : '')}</span>
-        <b>规则</b><span>${s.rules_count || 0} 条 · 模式 ${({ rule: '规则', global: '全局', direct: '直连' }[mode] || '规则')}</span>
-      </div>
-    </div>
-    <div class="card hd-system"><h2>系统信息</h2>
-      <div class="geo-kv">
-        <b>操作系统</b><span>${esc((s.sys_info && s.sys_info.os) || '—')}</span>
-        <b>架构</b><span class="mono">${esc((s.sys_info && s.sys_info.arch) || '—')}</span>
-        <b>运行时</b><span>Python ${esc((s.sys_info && s.sys_info.py) || '—')} · ${esc((s.sys_info && s.sys_info.app) || '—')}</span>
-      </div>
+
+  <div class="card hd-ext">
+    <h2>外网组 <span class="right">${sensTv.length ? '<span class="pill ' + (sensOk === sensTv.length ? 'on' : (sensOk ? 'warn' : 'bad')) + '" title="IP 敏感站（Reddit / X / Netflix / Spotify）通过数">敏感站 ' + sensOk + '/' + sensTv.length + '</span>' : ''}<button class="btn sm" data-act="nav" data-page="proxies">节点</button></span></h2>
+    <div class="ext-node" title="${esc(extName)}"><span class="dot ${running ? 'on' : ''}"></span><b>${esc(extName)}</b></div>
+    <div class="ext-geo mut" title="${esc(extGeo)}">${esc(extGeo || '尚未探测到外网组出口')}</div>
+    <div class="stats-block">
+      <div class="stats-h"><b>今日统计</b><span class="mut">${st.updated ? '更新于 ' + ago(st.updated) : ''}</span></div>
+      ${alerts.length ? '<div class="alert-line">' + alerts.map(a => '⚠ ' + esc(a)).join('<br>') + '</div>' : ''}
+      ${hasStats ? '<div class="stats-grid">' +
+        '<span>存活</span><b>' + (st.alive_total != null ? st.alive_total + ' / ' + (st.nodes_total || '—') : '—') + '</b>' +
+        '<span>按地区</span><b title="' + esc(regTop) + '">' + (regTop || '—') + '</b>' +
+        '<span>按来源</span><b title="' + esc(srcLine) + '">' + (srcLine || '—') + '</b>' +
+        '<span>AI 通过</span><b>' + (st.ai_core_pass != null ? st.ai_core_pass + ' 个（验证 ' + (st.ai_verified || 0) + '）' : '—') + '</b>' +
+        '<span>外网敏感站</span><b>' + (st.global_sens_pass != null ? st.global_sens_pass + ' / ' + (st.global_sens_total || 0) + ' 通过' : '—') + '</b>' +
+        '</div>' : ''}
     </div>
   </div>
-  <div class="grid g-2">
-  <div class="card hd-quick"><h2>快速开关</h2>
+
+  <div class="card hd-tests"><h2>网站测试 <span class="right"><button class="btn sm" data-act="nav" data-page="tests">查看详情</button></span></h2>
+    ${webTestHtml(s)}
+  </div>
+
+  <div class="card hd-ip"><h2>IP 信息 <span class="right"><span class="mut" id="hs-geo-time">${(s.ai_geo_time || s.geo_time) ? (s.ai_geo_time ? 'AI 出口更新于 ' : '更新于 ') + ago(s.ai_geo_time || s.geo_time) : ''}</span>${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<button class="btn sm" data-act="geo-refresh" title="只刷新出口 IP 归属，不跑节点验证、不换节点" ${running ? '' : 'disabled'}>刷新</button></span></h2>
+    <div id="hs-geo">${geoCardHtml(s, true)}</div>
+  </div>
+
+  <div class="card hd-quick"><h2>快速开关 <span class="right"><span class="pill ${running ? 'on' : ''}">${running ? '内核运行中' : '内核未运行'}</span></span></h2>
     <div class="qt-grid">
     <div class="toggle-row"><div class="t"><b>系统代理</b><span>${sp.enabled ? (sp.mine ? '已由 aiproxy 接管 → 127.0.0.1:' + s.port + '（国内仍按规则直连）' : '被其它软件占用：' + esc(sp.owner || sp.server || '') + '，未改动') : '关闭 · 浏览器 / 系统不走代理'}</span></div><button class="switch ${sp.enabled && sp.mine ? 'on' : ''}" data-act="sysproxy" data-on="${sp.enabled && sp.mine ? '0' : '1'}" title="开/关系统代理"></button></div>
     <div class="toggle-row"><div class="t"><b>TUN 模式</b><span>${s.tun && s.tun.active ? '网络层接管，全部应用免配置走代理' : (s.tun && s.tun.enabled ? '已开启，等待管理员内核加载' : '关闭。开启后浏览器 / Electron / Python 全自动走代理')}</span></div><button class="switch ${s.tun && s.tun.enabled ? 'on' : ''}" data-act="tun-toggle" data-on="${s.tun && s.tun.enabled ? '0' : '1'}" title="开/关 TUN 模式"></button>${s.tun && s.tun.enabled && !s.tun.active && !s.admin ? '<button class="btn sm" data-act="tun-elevate" title="弹出 UAC，以管理员身份重启控制台与内核">管理员重启</button>' : ''}</div>
@@ -540,27 +539,30 @@ function renderHome(light) {
     <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${fmtEvery(s.watch_interval)}验证节点，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
     <div class="toggle-row wide"><div class="t"><b>内核</b><span>${running ? '运行中 · 点击关闭内核' : '已停止 · 点击启动内核'}</span></div><button class="switch ${running ? 'on' : ''}" data-act="core" data-on="${running ? '0' : '1'}"></button></div>
     </div>
+    <div class="dns-compact">
+      <div class="dns-item">
+        <b>DNS fake-ip</b>
+        <span class="mut" title="${dnsOn ? 'Muse · ChatGPT · Claude · Gemini 登录域名用 198.18.x.x 假 IP，其余域名真实解析' : '已关闭：全部域名真实解析，登录/注册时可能暴露 DNS'}">${dnsOn ? '仅 AI 登录域名走假 IP' : '已关：全部真实解析'}</span>
+        <button class="switch ${dnsOn ? 'on' : ''}" data-act="dns-fakeip" data-on="${dnsOn ? '0' : '1'}" title="开/关 fake-ip（仅 AI 登录/注册域名，改完需重启内核生效）&#10;白名单：${esc(((s.dns && s.dns.fake_ip_domains) || []).join('  '))}"></button>
+        <button class="btn sm" data-act="dns-check" ${running ? '' : 'disabled'} title="向内核 DNS 监听口发真实查询：AI 登录域名应回 198.18.x.x 假 IP，其余回真实 IP">检测解析</button>
+      </div>
+      <div class="dns-item">
+        <b>上游 DNS</b>
+        <input class="input" id="home-dns" placeholder="留空用默认（阿里 / 腾讯 DoH）" value="${esc(((s.dns && s.dns.nameserver) || []).join(', '))}">
+        <button class="btn sm primary" data-act="dns-save" title="保存 DNS（重启内核生效）">保存</button>
+      </div>
+      <div class="dns-res" id="home-dns-res">${dnsCheckHtml()}</div>
+    </div>
   </div>
-  <div class="card hd-access"><h2>接入方式 <span class="right"><button class="btn sm" data-act="nav" data-page="settings">更多</button></span></h2>
+
+  <div class="card hd-access"><h2>接入方式 <span class="right"><span class="mut">内核 ${esc(s.core_version || '—')} · ${esc(s.app_label || s.app_version || '—')} · Python ${esc((s.sys_info && s.sys_info.py) || '—')} · ${esc((s.sys_info && s.sys_info.os) || '—')}</span><button class="btn sm" data-act="nav" data-page="settings">更多</button></span></h2>
     <div id="home-env" class="kv"><b>加载中…</b></div>
   </div>
-  </div>
   </div>`;
-  // 两列瀑布流：左列 网站测试 + 快速开关，右列 IP 信息 + 内核信息；底部通栏放 接入方式 + 系统信息
-  const dash = el.querySelector('.home-dash');
-  if (dash) {
-    const q = sel => dash.querySelector(sel);
-    const mk = cls => { const d = document.createElement('div'); d.className = cls; return d; };
-    const left = mk('hd-col'), right = mk('hd-col'), bottom = mk('hd-bottom');
-    ['.hd-tests', '.hd-quick'].forEach(sel => { const n = q(sel); if (n) left.appendChild(n); });
-    ['.hd-ip', '.hd-kernel'].forEach(sel => { const n = q(sel); if (n) right.appendChild(n); });
-    ['.hd-access', '.hd-system'].forEach(sel => { const n = q(sel); if (n) bottom.appendChild(n); });
-    dash.querySelectorAll(':scope > .grid').forEach(g => { if (!g.children.length) g.remove(); });
-    dash.appendChild(left); dash.appendChild(right); dash.appendChild(bottom);
-  }
   loadEnv();
   drawChart();
 }
+
 async function loadEnv() {
   const el = $('#home-env'); if (!el) return;
   if (!UI.env) {

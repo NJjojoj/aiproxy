@@ -976,3 +976,68 @@ table.tbl.conn-tbl { table-layout: fixed; }
 .page[data-page="home"] .geo-tiles .geo-item > span { font-size: 11px; }
 .page[data-page="tests"] .card .geo-tiles .geo-item { padding: 0 6px; gap: 3px; }
 .page[data-page="tests"] .card .geo-tiles .geo-item > span { font-size: 11px; }
+
+/* ===== 2026-12-25 首页集中化（Clash Verge 风格）：主卡 + 2×2 网格 + 底部接入方式 ===== */
+.page[data-page="home"] .home-dash {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto;
+  gap: 10px;
+  align-items: stretch;
+  min-height: 0;
+}
+.page[data-page="home"] .home-dash > .card { padding: 10px 14px 11px; box-shadow: none; min-width: 0; }
+.page[data-page="home"] .hd-hero { grid-column: 1 / -1; }
+.page[data-page="home"] .hd-ext { grid-column: 1; }
+.page[data-page="home"] .hd-tests { grid-column: 2; }
+.page[data-page="home"] .hd-ip { grid-column: 1; }
+.page[data-page="home"] .hd-quick { grid-column: 2; }
+.page[data-page="home"] .hd-access { grid-column: 1 / -1; }
+.page[data-page="home"] .home-dash > .card.hero-bar { grid-template-rows: auto minmax(28px, 92px) auto; }
+
+/* 外网组 + 今日统计卡 */
+.page[data-page="home"] .hd-ext .ext-node { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 13.5px; line-height: 1.4; }
+.page[data-page="home"] .hd-ext .ext-node b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page[data-page="home"] .hd-ext .ext-geo { margin-top: 2px; font-size: 11.5px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.page[data-page="home"] .stats-block { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.page[data-page="home"] .stats-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 3px; }
+.page[data-page="home"] .stats-h .mut { font-size: 11px; }
+.page[data-page="home"] .stats-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; font-size: 11.5px; line-height: 1.5; }
+.page[data-page="home"] .stats-grid span { color: var(--mut); white-space: nowrap; }
+.page[data-page="home"] .stats-grid b { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page[data-page="home"] .alert-line { margin: 0 0 4px; padding: 4px 8px; border: 1px solid rgba(229,72,77,.45); border-radius: 7px; background: rgba(229,72,77,.08); color: #e5484d; font-size: 11.5px; line-height: 1.5; }
+
+/* 快速开关卡内的紧凑 DNS 行 */
+.page[data-page="home"] .dns-compact { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 5px; }
+.page[data-page="home"] .dns-compact .dns-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--card2); }
+.page[data-page="home"] .dns-compact .dns-item > b { flex: none; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.page[data-page="home"] .dns-compact .dns-item > .mut { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.page[data-page="home"] .dns-compact .dns-item > .input { flex: 1; min-width: 0; height: 26px; padding: 2px 8px; font-size: 11.5px; }
+.page[data-page="home"] .dns-compact .dns-item > .btn.sm { min-height: 24px; padding: 2px 9px; font-size: 11.5px; }
+.page[data-page="home"] .dns-compact .dns-res { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; line-height: 1.5; color: var(--mut); }
+.page[data-page="home"] .dns-compact .dns-chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--card2); }
+.page[data-page="home"] .dns-compact .dns-chip b { font-weight: 600; color: var(--fg); }
+.page[data-page="home"] .dns-compact .dns-chip code { font-size: 11px; padding: 0 5px; }
+.page[data-page="home"] .dns-compact .dns-chip.ok { border-color: rgba(62,207,142,.45); }
+.page[data-page="home"] .dns-compact .dns-chip.ok span { color: var(--ok); }
+.page[data-page="home"] .dns-compact .dns-chip.warn { border-color: rgba(255,180,84,.5); }
+.page[data-page="home"] .dns-compact .dns-chip.warn span { color: var(--warn); }
+.page[data-page="home"] .dns-compact .dns-chip.bad { border-color: rgba(255,92,92,.5); }
+.page[data-page="home"] .dns-compact .dns-chip.bad span { color: var(--bad); }
+
+/* 接入方式：底部通栏，紧凑两列键值 */
+.page[data-page="home"] .hd-access #home-env { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 2px 8px; font-size: 11.5px; line-height: 1.45; }
+.page[data-page="home"] .hd-access #home-env b { display: block; margin-top: 0; white-space: nowrap; font-size: 11px; font-weight: 600; color: var(--mut); }
+.page[data-page="home"] .hd-access #home-env div { min-width: 0; }
+.page[data-page="home"] .hd-access #home-env code { display: block; width: 100%; margin-top: 0; padding: 0; border: 0; background: none; font-size: 11px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+
+/* 首页 hero：节点名 + 锁地区标签 */
+.page[data-page="home"] .herobar-node .geo-tag { flex: none; margin-left: 2px; }
+
+@media (max-width: 980px) {
+  .page[data-page="home"] .home-dash { grid-template-columns: 1fr; }
+  .page[data-page="home"] .hd-ext,
+  .page[data-page="home"] .hd-tests,
+  .page[data-page="home"] .hd-ip,
+  .page[data-page="home"] .hd-quick { grid-column: 1; }
+}
