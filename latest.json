@@ -2,8 +2,8 @@
   "version": "1.1.13",
   "asset": "aiproxy-1.1.13-win-x64.zip",
   "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.13-win-x64.zip",
-  "sha256": "0260ec14a2ed8342fc628e825e20d86d01446c58c227a10360755ef37eef9cef",
-  "size": 34613451,
-  "time": "2026-12-25 18:43:10",
+  "sha256": "dbe878ff0454a8a171c5f2e36cf759e325549f913f0096670f1f177759f7b53d",
+  "size": 34613445,
+  "time": "2026-12-25 18:56:26",
   "notes": "V1.1.13：节点供给质量优化——AI 组与外网组优选加「进池门槛」：节点延迟测速后按节点记存活连击（state 键 alive_streak / alive_streak_global，两组分开计数避免互相清零），连续 2 轮存活的节点才进真实端点验证池，长期抖动 / 首采即死的节点不再占用验证时间与入选名额；达标池为空时自动回退全量存活节点，冷启动与新源首采不会被门槛锁死。订阅供给收口：zhuhaiuk 源节点已实测并入 GitHub精选聚合（20/30 凭据重合），单独源移除；本地台湾节点 4 个 TCP 测活全部失活（对照样本可通，方法有效），删除 tw_nodes.yaml 与对应归档；Komeiji6 / oversizexl 两源实测与聚合重合率低（4/28、3/18），归档暂留，待 clash-sub 聚合收编后再移除。"
 }
