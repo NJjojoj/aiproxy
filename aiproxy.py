@@ -3460,6 +3460,20 @@ def node_ok_for_ai(results, checks=None):
     return (not claude_blocked) and sum(1 for c in codes if c) >= need
 
 
+_VERIFY_CACHE = {}   # (组, 节点名) -> (时间戳, ok, res)；10 分钟内同一节点不重复做真实端点验证
+VERIFY_CACHE_TTL = 600
+
+
+def _verify_cached(group, name, fn):
+    key = (group, name)
+    hit = _VERIFY_CACHE.get(key)
+    if hit and time.time() - hit[0] < VERIFY_CACHE_TTL:
+        return hit[1], hit[2]
+    ok, res = fn()
+    _VERIFY_CACHE[key] = (time.time(), ok, res)
+    return ok, res
+
+
 def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     """延迟排序 → 真实端点验证（≥3/4 有回包）→ 对通过的前几个测吞吐 → 固定最快且可用的 → 全量复验。
     按延迟顺序最多验 scan 个节点（免费节点名字写的地区常和真实出口不符，只验前几个会全军覆没）。"""
@@ -3523,8 +3537,11 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             break
         verified += 1
         select_node(n['name'])
-        res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
-        ok = node_ok_for_ai(res, checks_ai)
+
+        def _do_verify():
+            r = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
+            return node_ok_for_ai(r, checks_ai), r
+        ok, res = _verify_cached('ai', n['name'], _do_verify)
         gi = res.get('_ai_geo_info') or {}
         exit_cc, exit_loc = exit_codes(gi)
         exit_res = exit_residential(gi)
@@ -3659,8 +3676,11 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
             break
         verified += 1
         select_node(n['name'], GROUP_G)
-        res = verify_via_proxy(cidx_g, timeout=12, checks=checks_g, group='global')
-        ok = node_ok_for_global(res, checks_g)
+
+        def _do_verify_g():
+            r = verify_via_proxy(cidx_g, timeout=12, checks=checks_g, group='global')
+            return node_ok_for_global(r, checks_g), r
+        ok, res = _verify_cached('global', n['name'], _do_verify_g)
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_g[i][0].split(' ')[0], res.get(checks_g[i][0], (0, 0))[0]) for i in cidx_g)
         if verbose:
@@ -4829,9 +4849,13 @@ def cmd_release(push=True):
             subprocess.run(['git', '-C', work, 'fetch', 'origin', 'main'], check=True, capture_output=True, text=True, timeout=180)
             subprocess.run(['git', '-C', work, 'reset', '--hard', 'origin/main'], check=True, capture_output=True, text=True, timeout=60)
         else:
+            # 部分克隆 + 稀疏检出：不下载历史发行包（几十 MB），只取小文件，秒级完成
             shutil.rmtree(work, ignore_errors=True)
             os.makedirs(os.path.dirname(work), exist_ok=True)
-            subprocess.run(['git', 'clone', '-q', REPO + '.git', work], check=True, capture_output=True, text=True, timeout=600)
+            subprocess.run(['git', 'clone', '-q', '--filter=blob:none', '--no-checkout', REPO + '.git', work], check=True, capture_output=True, text=True, timeout=300)
+            subprocess.run(['git', '-C', work, 'sparse-checkout', 'init', '--cone'], check=True, capture_output=True, text=True, timeout=60)
+            subprocess.run(['git', '-C', work, 'sparse-checkout', 'set', '--no-cone', '/*', '!/aiproxy-*.zip'], check=True, capture_output=True, text=True, timeout=60)
+            subprocess.run(['git', '-C', work, 'checkout', '-q', 'main'], check=True, capture_output=True, text=True, timeout=120)
         subprocess.run(['git', '-C', work, 'config', 'user.name', 'NJjojoj'], check=True, capture_output=True)
         subprocess.run(['git', '-C', work, 'config', 'user.email', '161673075+NJjojoj@users.noreply.github.com'], check=True, capture_output=True)
         for f in ('aiproxy.py', 'README.md', 'CHANGELOG.md', 'package.json'):
@@ -4844,7 +4868,7 @@ def cmd_release(push=True):
         if not (st.stdout or '').strip():
             print('仓库已是最新，无需提交')
             return True
-        subprocess.run(['git', '-C', work, 'add', '-A'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', work, 'add', '-A', '--sparse'], check=True, capture_output=True)
         subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True)
         p = subprocess.run(['git', '-C', work, 'push', 'origin', 'main'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
         if p.returncode != 0:
@@ -6302,6 +6326,16 @@ def watchdog(interval=None, verbose=True):
                     if verbose:
                         print('[看门狗] %s 外网组固定节点 %r 已不在 %s 组成员里（订阅已变），立即重选'
                               % (time.strftime('%H:%M:%S'), gg, GROUP_G))
+                else:
+                    # 外网组同样对账：state 的 global_pinned 与内核实际选中不一致时以内核为准
+                    kp = (r.get('now') if isinstance(r, dict) else '') or ''
+                    if kp and kp != gg and isinstance(allm, list) and kp in allm:
+                        st0['global_pinned'] = kp
+                        save_state()
+                        if verbose:
+                            print('[看门狗] %s 外网组固定节点记录 %r 与内核实际 %r 不一致，按内核回写'
+                                  % (time.strftime('%H:%M:%S'), gg, kp))
+                        gg = kp
 
             # ---- AI 组 ----
             ai_ok = False

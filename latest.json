@@ -2,8 +2,8 @@
   "version": "1.1.9",
   "asset": "aiproxy-1.1.9-win-x64.zip",
   "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.9-win-x64.zip",
-  "sha256": "052405386b70861baa2145a4f2cc5b914121134965f1834c49f7438ba60b46d8",
-  "size": 34603134,
-  "time": "2026-12-25 08:50:18",
+  "sha256": "147bd45a448fba9cd6daf83e278109513a5e100b2886d3059313876a3a4a4b9b",
+  "size": 34603865,
+  "time": "2026-12-25 09:00:04",
   "notes": "V1.1.9：性能与出口可见性——出口探测不再逐站等慢源（四个回显站并发取首个有效 IPv4，trace 与回显并发，单次探测 3.5s → 约 1.0s）；系统代理监听者查询改走 iphlpapi.GetExtendedTcpTable（60ms → 0.13ms，并补回进程名）；状态接口各组当前节点改并发查单组（少拉 197KB 全表）；节点清单缓存 2s → 5s（60 秒轮询总开销降 42%）；出口文案补 ASN 与住宅/机房标记，Cloudflare 网段出口标注「Cloudflare 边缘」（这类节点的城市是 CF 边缘位置，不是落地机房）；AI 优选日志不再重复打印否决原因，末尾分别打印 AI 组与外网组出口。"
 }
