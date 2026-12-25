@@ -168,7 +168,7 @@ class StreakGateTest(unittest.TestCase):
     def test_pick_best_falls_back_when_nobody_ready(self):
         self._seed()
         st = ap.state()
-        ap._streak_update(st, 'alive_streak', ['x', 'y'])  # 两节点都只有 1 连击
+        self.assertNotIn('alive_streak', st)               # 不播连击：起点无任何存活记录
         self.delays[None] = [_node('x', 80), _node('y', 60)]
         self.verify_results = {'x': {'t1': (0, 0)}}          # x 验证不过，轮到 y
         self.selects = []
@@ -179,6 +179,9 @@ class StreakGateTest(unittest.TestCase):
         self.assertEqual(chosen['name'], 'y')
         self.assertEqual(ap.state()['pinned'], 'y')
         self.assertIn('x', ap.state()['bad'])
+        # 全程无节点达到 STREAK_MIN（测速后都只有 1）：走的是门槛未启用的回退分支，不是普通入池
+        hist = ap.state()['alive_streak']
+        self.assertTrue(hist and all(v < ap.STREAK_MIN for v in hist.values()))
 
     def test_pick_global_independent_gate(self):
         self._seed()
