@@ -77,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.12'
-VERSION_LABEL = 'V1.1.12 正式版'
+VERSION = '1.1.13'
+VERSION_LABEL = 'V1.1.13 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -164,9 +164,12 @@ SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
 # 公共免费源的公共风险：出口不可控、可能记录流量，只用来查资料/过流量，不要在上面登录重要账号。
 # 2026-12-20 订阅源收口：只保留自家聚合源（clash-sub 已汇总 17 个上游）+ 本地台湾节点。
 # 不再把 ermaozi / free18 / rip 等上游单独挂进程序：它们已被 clash-sub 聚合，重复挂会重复测速、放大节点池。
+# 2026-12-25 二次收口（1.1.13）：
+#   zhuhaiuk 确认在 clash-sub 聚合上游里（refresh.py SOURCES + manifest.json sources 均在），单独挂载纯属重复拉取测速，移除；
+#   本地台湾节点 4 个实测全死（2026-12-25 TCP 测活：3 个连接超时、1 个域名已解析失败；当日早间内核测速 4→0），整个源删除；
+#   Komeiji6 / oversizexl 经比对不在 clash-sub 聚合上游里（manifest sources 无此二源），此处本就未收录，待 clash-sub 收编后再议。
 REPO_SUBS = [
     {'name': 'GitHub精选', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
-    {'name': '本地台湾节点', 'url': 'file:tw_nodes.yaml', 'enabled': True},
 ]
 # 节点名含这些地区码就不进 AI 池（Google/OpenAI/Anthropic 对香港出口返回 400 User location is not supported）
 REGION_PAT = {
@@ -393,6 +396,11 @@ def cfg():
 # 避免网络抖动 / 机场临时抽风被永久拉黑，恢复后不再被选中。
 BAD_TTL = 1800
 
+# 进池门槛（1.1.13）：候选节点要「连续 2 轮延迟测速存活」才进真实端点验证池。
+# 免费源里大量节点只活一轮（抖动/临检后即死），先验它们浪费每轮优选的验证名额；
+# 连续两轮都测得通的节点才值得花验证预算。达标池为空时回退全量（冷启动 / 新源首采不能死锁）。
+STREAK_MIN = 2
+
 
 def _prune_bad(st):
     """剔除超过 BAD_TTL 的坏节点条目；非时间戳旧值保留。返回是否有改动。"""
@@ -406,6 +414,35 @@ def _prune_bad(st):
             b.pop(k, None)
             changed = True
     return changed
+
+
+def _streak_update(st, key, alive_names):
+    """记一轮延迟测速的存活连击：活节点计数 +1，缺席（这轮测死 / 被订阅移除）即清零重新计数。
+    key 用 'alive_streak'（AI 组）/ 'alive_streak_global'（外网组），与 bad / bad_global 同一套 state 结构；
+    两组候选集不同（AUTO 组排除 HK 等，PROXY-AUTO 组含全部节点），分开记避免互相清零。"""
+    hist = st.get(key)
+    if not isinstance(hist, dict):
+        hist = {}
+    alive = set(alive_names)
+    for name in alive:
+        hist[name] = int(hist.get(name) or 0) + 1
+    for name in [k for k in hist if k not in alive]:
+        hist.pop(name, None)
+    st[key] = hist
+    save_state()
+    return hist
+
+
+def _streak_admit(st, key, alive):
+    """进池门槛：连续 STREAK_MIN 轮存活的节点才进验证池；达标池为空时回退全量存活节点，
+    冷启动 / 新源首采 / 全体刚抖动一轮时不会把优选锁死。返回 (入池节点, 是否启用门槛)。"""
+    hist = st.get(key)
+    if not isinstance(hist, dict):
+        hist = {}
+    ready = [n for n in alive if int(hist.get(n['name']) or 0) >= STREAK_MIN]
+    if ready:
+        return ready, True
+    return alive, False
 
 
 _state = None
@@ -3521,6 +3558,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     checks_ai = verify_targets('ai')
     cidx_ai = core_indices('ai', checks_ai)
     nodes = test_all_delays()
+    _streak_update(st, 'alive_streak', [n['name'] for n in nodes if n['alive'] and n['name']])
     alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st['bad']]
     # 2026-12-23 AI 出口地区硬锁（config.ai_region_lock，默认 US）：
     # 候选先按节点名筛到该地区；全池存活节点本来就少，这里不再受 top/scan 截断。
@@ -3554,6 +3592,12 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         st['bad'] = {}
         save_state()
         alive = [n for n in nodes if n['alive'] and n['name']]
+    ready, gated = _streak_admit(st, 'alive_streak', alive)
+    if gated and verbose:
+        print('进池门槛：连续 %d 轮存活的 %d 个节点进验证池，其余 %d 个观察中（连续存活不足 %d 轮）。'
+              % (STREAK_MIN, len(ready), len(alive) - len(ready), STREAK_MIN))
+    if gated:
+        alive = ready
     if verbose:
         print('节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
     cand = alive[:max(top, scan)]
@@ -3695,6 +3739,7 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
     checks_g = verify_targets('global')
     cidx_g = core_indices('global', checks_g)
     nodes = test_all_delays(group=GROUP_G_AUTO)
+    _streak_update(st, 'alive_streak_global', [n['name'] for n in nodes if n['alive'] and n['name']])
     alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st.get('bad_global', {})]
     if not alive and any(n['alive'] for n in nodes):
         if verbose:
@@ -3702,6 +3747,12 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
         st['bad_global'] = {}
         save_state()
         alive = [n for n in nodes if n['alive'] and n['name']]
+    ready, gated = _streak_admit(st, 'alive_streak_global', alive)
+    if gated and verbose:
+        print('外网组进池门槛：连续 %d 轮存活的 %d 个节点进验证池，其余 %d 个观察中（连续存活不足 %d 轮）。'
+              % (STREAK_MIN, len(ready), len(alive) - len(ready), STREAK_MIN))
+    if gated:
+        alive = ready
     if verbose:
         print('外网组节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
     cand = alive[:max(top, scan)]
