@@ -1,0 +1,250 @@
+# aiproxy 分流域名表
+# ------------------------------------------------------------------
+# 语法（每行一条，域名按后缀匹配，子域自动覆盖）：
+#   域名             → 走 AI 组（默认；AI 组=AUTO 时自动选最快节点）
+#   @DIRECT 域名     → 强制直连（国内能直连的服务，绝不出境）
+#   @AI 域名        → 走 AI 组
+#   @PROXY 域名      → 走外网通用组（Google 搜索 / YouTube / GitHub / Telegram 等）
+#
+# 重要：不在本文件里的域名一律直连（MATCH,DIRECT），国内网络不受影响。
+# ------------------------------------------------------------------
+
+# ---- 国内可达例外：强制直连（放最前） ----
+@DIRECT google.cn
+@DIRECT googleapis.cn
+@DIRECT gstatic.cn
+@DIRECT google-analytics-cn.com
+@DIRECT googletagmanager-cn.com
+@DIRECT www.googleapis.cn
+@DIRECT translate.googleapis.cn
+# grokai.org —— 2026-12-18 实测：独立资讯站（站方 disclaimer 明说与 xAI / Grok / X 无关），
+# 国内直连可达（Hostinger 荷兰机房，12–20s），经当前 AUTO 节点 15s 超时打不开；
+# 它不是按出口地区校验的 AI 服务，放直连最实用，开了系统代理也不至于打不开。
+# 真要它在代理里走，把它改到本文件 §xAI/Grok 段写成 grokai.org（走 AI 组）即可。
+@DIRECT grokai.org
+
+# ---- 国内大模型平台：强制直连，绝不出境（海外国际版不在此列） ----
+@DIRECT deepseek.com
+@DIRECT deepseek.cn
+@DIRECT moonshot.cn
+@DIRECT bigmodel.cn
+@DIRECT zhipuai.cn
+@DIRECT chatglm.cn
+@DIRECT minimaxi.com
+@DIRECT minimax.chat
+@DIRECT minimax.cn
+# MiniMax 国际站（agent/account/platform/api.minimax.io）：Akamai 对内地出口一律 307 回 minimaxi.com，
+# 签到与登录会全挂；走 AI 组出镜才回 200。2026-12-19 14:13 实测：直连 307 / 出镜 200
+@PROXY minimax.io
+@DIRECT stepfun.com
+@DIRECT baichuan-ai.com
+@DIRECT 01.ai
+@DIRECT xfyun.cn
+@DIRECT iflytek.com
+@DIRECT volces.com
+@DIRECT doubao.com
+@DIRECT dashscope.aliyuncs.com
+@DIRECT tongyi.aliyun.com
+@DIRECT qianwen.aliyun.com
+@DIRECT bailian.aliyun.com
+# 腾讯混元 / 元宝 / 元器
+@DIRECT hunyuan.tencent.com
+@DIRECT yuanbao.tencent.com
+@DIRECT yuanqi.tencent.com
+# 百度文心一言 / 千帆
+@DIRECT ernie.baidu.com
+@DIRECT yiyan.baidu.com
+@DIRECT wenxin.baidu.com
+@DIRECT qianfan.baidu.com
+# 快手可灵
+@DIRECT klingai.com
+@DIRECT klingai.kuaishou.com
+# 字节即梦 / 剪映（国内直连）
+@DIRECT jianying.com
+# Kimi 国际域（moonshot.cn 已直连）
+@DIRECT kimi.com
+
+# ================= Gemini / Google（专组规则已拆分） =================
+# Google / Gemini 的网页域名见同目录 google-domains.txt（已并入 @AI 组）
+# 主表只保留非 Google 的 AI 站点；两个文件按 主表 → google 表 顺序生效
+
+# ================= Google 基础设施（AI 组） =================
+googleapis.com
+googleusercontent.com
+google.dev
+g.co
+goo.gle
+ggpht.com
+gvt1.com
+gvt2.com
+gvt3.com
+measurement.com
+app-measurement.com
+crashlytics.com
+firebaseio.com
+withgoogle.com
+@PROXY tensorflow.org
+@PROXY kaggle.com
+android.com
+chromium.org
+chrome.com
+v8.dev
+googlesource.com
+recaptcha.net
+colab.research.google.com
+
+# ================= OpenAI =================
+openai.com
+chatgpt.com
+api.openai.com
+openai.azure.com
+oaistatic.com
+oaiusercontent.com
+sora.com
+openai.com.cdn.cloudflare.net
+
+# ================= Codex 桌面端（OpenAI Codex CLI/桌面） =================
+codex.com
+codex.openai.com
+codex-cloud-backend.chatgpt.com
+auth.openai.com
+sentinel.openai.com
+bzr.openai.com
+cdn.platform.openai.com
+
+# ================= Anthropic / Claude =================
+anthropic.com
+claude.ai
+claude.com
+clau.de
+claudeusercontent.com
+anthropic.com.cdn.cloudflare.net
+# Cloudflare 人机验证 + 特征开关（不过代理会卡在验证）
+client-api.arkoselabs.com
+challenges.cloudflare.com
+events.statsigapi.net
+featuregates.org
+identrust.com
+intercom.io
+intercomcdn.com
+
+# ================= xAI / Grok =================
+x.ai
+grok.com
+
+# ================= Perplexity（全家桶：www / api / cdn / suggest / count / abby-edge） =================
+perplexity.ai
+pplx.ai
+
+# ================= 其他主流 AI 服务 =================
+@PROXY mistral.ai
+@PROXY lechat.io
+meta.ai
+llama.com
+metaaiusercontent.com
+api.meta.ai
+dev.meta.ai
+@PROXY groq.com
+@PROXY api.groq.com
+@PROXY openrouter.ai
+usemagpie.ai
+@PROXY together.ai
+@PROXY together.xyz
+@PROXY fireworks.ai
+@PROXY deepinfra.com
+@PROXY replicate.com
+@PROXY replicate.delivery
+@PROXY fal.ai
+@PROXY fal.run
+@PROXY modal.com
+@PROXY huggingface.co
+@PROXY hf.co
+@PROXY civitai.com
+@PROXY midjourney.com
+@PROXY elevenlabs.io
+@PROXY suno.com
+@PROXY suno.ai
+@PROXY runwayml.com
+@PROXY stability.ai
+@PROXY stable-diffusion.art
+@PROXY leonardo.ai
+@PROXY luma.ai
+@PROXY pika.art
+@PROXY krea.ai
+@PROXY ideogram.ai
+@PROXY gamma.app
+@PROXY notion.so
+@PROXY notion.site
+@PROXY character.ai
+@PROXY poe.com
+quirion.com
+@PROXY you.com
+@PROXY phind.com
+@PROXY devin.ai
+@PROXY devin.com
+@PROXY app.devin.ai
+@PROXY api.devin.ai
+@PROXY replit.com
+@PROXY replit.dev
+@PROXY v0.dev
+@PROXY bolt.new
+@PROXY lovable.dev
+@PROXY manus.im
+@PROXY monica.im
+@PROXY cohere.com
+@PROXY cohere.ai
+
+# ================= 编程 AI / 开发工具 =================
+@PROXY githubcopilot.com
+@PROXY api.githubcopilot.com
+@PROXY copilot-proxy.githubusercontent.com
+@PROXY copilot.microsoft.com
+@PROXY copilot.cloud.microsoft
+@PROXY sydney.bing.com
+@PROXY grazie.ai
+@PROXY jetbrains.ai
+@PROXY cursor.com
+@PROXY cursor.sh
+@PROXY api2.cursor.sh
+@PROXY codeium.com
+@PROXY exafunction.com
+@PROXY windsurf.com
+@PROXY tabnine.com
+@PROXY cody.ai
+@PROXY ollama.com
+# Simular / box：云端 AI 电脑（box.simular.ai、mcp.box.simular.ai、box-api、relay、api、platform）
+simular.ai
+# Sai API（Simular 计算机智能体 API 门户）
+sai.work
+# Agents Anywhere：连接 Codex / Claude Code / DeepSeek 的远程 Agent 工作台
+agents-anywhere.com
+
+# ================= 出口 IP 归属查询（aiproxy 控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） =================
+@PROXY ip-api.com
+@PROXY ipwho.is
+@PROXY api.ip.sb
+@PROXY free.freeipapi.com
+@PROXY ipinfo.io
+@PROXY api.ipapi.is
+
+# ---- 其他 AI 平台 ----
+agnes-ai.com
+
+# Meta Muse 个人智能体（muse.ai，走代理）
+muse.ai
+# Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）
+meta.com
+# Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）
+metaaivm.com
+# 同名国内特赞 MuseAI（museailab.com / museai.cc / musedam.cc）：国内可达，强制直连不出境
+@DIRECT museailab.com
+@DIRECT museai.cc
+@DIRECT musedam.cc
+# 特赞配套后端（musetransfer / muselink / tezign 阿里云北京）：国内直连，避免被海外代理出口风控
+@DIRECT musetransfer.com
+@DIRECT muselink.cc
+@DIRECT tezign.com
+# Capy.ai —— 2026-12-25 02:50 实测：直连 200/3.23s，经 7898 出镜 200/1.88s；按主人要求加入 AI 组
+capy.ai
+# Capy 桌面客户端更新源（electron-updater generic provider，CloudFront）：直连不通、经代理 000/TLS 握手失败，2026-12-25 03:54 实测需走 PROXY 组
+@PROXY d1lfowv2t69uz0.cloudfront.net
