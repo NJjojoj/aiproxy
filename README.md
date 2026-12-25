@@ -1,9 +1,9 @@
-# aiproxy · 私人专用 AI 专用分流代理（V1.1.12）
+# aiproxy · 私人专用 AI 专用分流代理（V1.1.13）
 
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.1.12-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.13-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -31,6 +31,7 @@
 - **双组分流**：`AI` 组（模型 / 编程工具）与外网通用组分别测速、分别固定节点。
 - **真实端点优选**：延迟测速 → Gemini / OpenAI / Anthropic / GitHub 等真实端点复验 → 吞吐测试，固定最快且真能用的节点；不只看延迟。
 - **看门狗自愈**：常驻看门狗按间隔复验当前节点，连续失败自动拉黑并重选；坏节点黑名单带 30 分钟 TTL，临时失败自动释放，不被永久拉黑。
+- **节点供给质量（1.1.13）**：优选加进池门槛——连续 2 轮延迟测速存活的节点才进真实端点验证池（达标池为空自动回退全量，冷启动不锁死），AI 组与外网组分开计数；订阅源收口为 GitHub精选聚合单源（zhuhaiuk 已并入聚合，台湾本地源实测全灭删除）。
 - **地区池分组**：按国家 / 地区拆分 url-test 池，可单独锁地区池；Google / Gemini 网页统一走 AI 组。
 - **规则热重载**：`rules/` 两张域名表可在控制台编辑，`reload` 热生效，不换节点、不断连接。
 - **订阅与自建节点**：支持订阅链接 / 本地 YAML；支持粘贴 `ss / vmess / vless / trojan / hysteria2` 分享链接作为自建节点，自建节点优先入选。
@@ -48,7 +49,7 @@
 
 ## 快速开始
 
-1. 在仓库页面点 `aiproxy-1.1.12-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
+1. 在仓库页面点 `aiproxy-1.1.13-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -125,9 +126,8 @@ aiproxy/
 ├─ aiproxy.py             控制器（单文件，零第三方依赖）
 ├─ aiproxy.cmd            Windows 启动器（无参 = 控制台；带参 = 透传命令）
 ├─ aiproxy.ico            程序图标
-├─ tw_nodes.yaml          本地维护的台湾节点订阅（随包分发）
 ├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.1.12-win-x64.zip   发布包
+├─ aiproxy-1.1.13-win-x64.zip   发布包
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
 │  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
