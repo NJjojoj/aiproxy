@@ -57,6 +57,7 @@ CORE = os.path.join(BIN, 'mihomo.exe')
 CORE_CFG = os.path.join(RUN, 'config.json')
 CONFIG_PATH = os.path.join(ROOT, 'config.json')
 STATE_PATH = os.path.join(RUN, 'state.json')
+VERIFY_CACHE_PATH = os.path.join(RUN, 'verify_cache.json')
 PID_PATH = os.path.join(RUN, 'mihomo.pid')
 GUI_PID_PATH = os.path.join(RUN, 'gui.pid')
 EDGE_PID_PATH = os.path.join(RUN, 'edge.pid')
@@ -76,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.10'
-VERSION_LABEL = 'V1.1.10 正式版'
+VERSION = '1.1.11'
+VERSION_LABEL = 'V1.1.11 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -445,6 +446,7 @@ def state():
 def save_state():
     # 合并写回：先取磁盘最新值，再用内存覆盖已知键——避免本进程缓存的旧 state 把
     # 其他实例/命令行刚写盘的键（如 global_pinned、last_verify）整份覆盖回去。
+    global _state_mtime
     disk = load_json(STATE_PATH, {})
     if isinstance(disk, dict):
         disk.update(state())
@@ -3462,15 +3464,53 @@ def node_ok_for_ai(results, checks=None):
 
 _VERIFY_CACHE = {}   # (组, 节点名) -> (时间戳, ok, res)；10 分钟内同一节点不重复做真实端点验证
 VERIFY_CACHE_TTL = 600
+_VERIFY_CACHE_LOADED = [False]
+
+
+def _verify_cache_load():
+    """验证缓存落盘恢复（C1 优选提速的落盘部分）：进程重启（start-fast / 看门狗重选）后
+    10 分钟内的验证结果仍然有效，候选节点不必重验一遍。坏文件静默忽略。"""
+    if _VERIFY_CACHE_LOADED[0]:
+        return
+    _VERIFY_CACHE_LOADED[0] = True
+    try:
+        d = load_json(VERIFY_CACHE_PATH, {})
+        now = time.time()
+        for k, v in d.items():
+            try:
+                ts, ok, res = v
+                if now - ts >= VERIFY_CACHE_TTL:
+                    continue
+                group, name = k.split('|', 1)
+                _VERIFY_CACHE[(group, name)] = (ts, ok, dict(res))
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
+def _verify_cache_flush():
+    """把未过期的验证缓存写盘；res 里的 (code, ms) 元组转成列表，读回来照常按 [0] 取码。"""
+    try:
+        now = time.time()
+        d = {}
+        for (group, name), (ts, ok, res) in _VERIFY_CACHE.items():
+            if now - ts < VERIFY_CACHE_TTL:
+                d['%s|%s' % (group, name)] = [ts, ok, {rk: (list(rv) if isinstance(rv, tuple) else rv) for rk, rv in res.items()}]
+        save_json(VERIFY_CACHE_PATH, d)
+    except Exception:
+        pass
 
 
 def _verify_cached(group, name, fn):
+    _verify_cache_load()
     key = (group, name)
     hit = _VERIFY_CACHE.get(key)
     if hit and time.time() - hit[0] < VERIFY_CACHE_TTL:
         return hit[1], hit[2]
     ok, res = fn()
     _VERIFY_CACHE[key] = (time.time(), ok, res)
+    _verify_cache_flush()
     return ok, res
 
 
@@ -6275,6 +6315,81 @@ def restart_console(delay=2):
     os._exit(0)
 
 
+def _failover_to_backup(group='ai', verbose=True):
+    """C2 备用池秒切：主节点连续失败时，先逐个试优选时验证过的备用节点（同组同地区），
+    切过去复验通过就直接固定，不再跑 1.5–2 分钟的整轮优选。
+    备用也失败才返回 False，让调用方走 pick_best / pick_global 全量重选。
+    2026-12-25 加：此前 st['backup'] / st['global_backup'] 只存不用，主节点一挂永远整轮重选。"""
+    st = state()
+    grp = GROUP if group == 'ai' else GROUP_G
+    key_backup = 'backup' if group == 'ai' else 'global_backup'
+    key_pinned = 'pinned' if group == 'ai' else 'global_pinned'
+    key_bad = 'bad' if group == 'ai' else 'bad_global'
+    backups = [b for b in (st.get(key_backup) or []) if b]
+    if not backups:
+        return False
+    try:
+        r = api('GET', '/proxies/%s' % q(grp), timeout=10)
+        allm = r.get('all') if isinstance(r, dict) else None
+    except Exception:
+        return False
+    if not isinstance(allm, list):
+        return False
+    checks = verify_targets(group)
+    cidx = core_indices(group, checks)
+    lock = ai_lock_code() if group == 'ai' else ''
+    # 备用只留还在组里的（订阅刷新后可能整批换名）；组里已消失的直接从备用表剔除
+    usable = [b for b in backups if b in allm and b not in st.get(key_bad, {})]
+    dropped = [b for b in backups if b not in allm]
+    if dropped:
+        st[key_backup] = usable
+        save_state()
+        if verbose:
+            print('[备用切换] 剔除已不在组里的备用：%s' % '、'.join(dropped))
+    if not usable:
+        return False
+    for name in usable:
+        if not select_ok(select_node(name, None if group == 'ai' else GROUP_G)):
+            st.setdefault(key_bad, {})[name] = int(time.time())
+            save_state()
+            continue
+
+        def _do_verify_b():
+            r2 = verify_via_proxy(cidx, timeout=12, checks=checks,
+                                  group='ai' if group == 'ai' else 'global')
+            ok2 = node_ok_for_ai(r2, checks) if group == 'ai' else node_ok_for_global(r2, checks)
+            # AI 组地区锁复核：备用节点优选时虽然按地区筛过，出口仍可能漂移，切之前按真实出口再卡一次
+            if ok2 and group == 'ai' and lock and lock_mismatch(r2.get('_ai_geo_info') or {}, lock):
+                ok2 = False
+            return ok2, r2
+        ok, res = _verify_cached(group, name, _do_verify_b)
+        if ok:
+            st[key_pinned] = name
+            st[key_backup] = [b for b in usable if b != name and b not in st.get(key_bad, {})]
+            merged = dict(st.get('last_verify') or {})
+            merged.update(verify_public(res))
+            st['last_verify'] = merged
+            st['claude_region'] = res.get('_claude', '')
+            remember_geo(res, st)
+            if group == 'ai':
+                remember_ai_geo(res, st)
+            save_state()
+            if verbose:
+                print('[备用切换] %s 主节点失败，已切到备用节点 %s（剩余备用：%s），跳过整轮优选。'
+                      % ('AI 组' if group == 'ai' else '外网组', name,
+                         '、'.join(st[key_backup]) if st[key_backup] else '无'))
+            return True
+        st.setdefault(key_bad, {})[name] = int(time.time())
+        save_state()
+        if verbose:
+            print('[备用切换] 备用节点 %s 复验不过，拉黑试下一个' % name)
+    st[key_backup] = []
+    save_state()
+    if verbose:
+        print('[备用切换] 备用节点全部失败，转整轮优选。')
+    return False
+
+
 def watchdog(interval=None, verbose=True):
     """后台看门狗：每 interval 秒对当前固定节点做一次端点验证，连续失败就重新优选；外网组隔轮验一次。
     2026-12-24 修两点：一是原先 AI 轻探测成功就 continue，外网组隔轮验证永远轮不到（watch_global_ok 长期停更）；
@@ -6407,9 +6522,13 @@ def watchdog(interval=None, verbose=True):
                         # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
                         st['bad'][pinned] = int(time.time())
                     save_state()
-                    print('[看门狗] 重新优选节点…')
-                    pick_best(verbose=verbose)
-                    fails = 0
+                    # C2 备用池秒切：备用里还有验证过的节点就先切备用（秒级），全灭才整轮优选
+                    if _failover_to_backup('ai', verbose=verbose):
+                        fails = 0
+                    else:
+                        print('[看门狗] 备用节点不可用，重新优选节点…')
+                        pick_best(verbose=verbose)
+                        fails = 0
                 finally:
                     _free()
 
@@ -6447,9 +6566,13 @@ def watchdog(interval=None, verbose=True):
                             if st.get('global_pinned'):
                                 st.setdefault('bad_global', {})[st['global_pinned']] = int(time.time())
                             save_state()
-                            print('[看门狗] 重新优选外网组节点…')
-                            pick_global(verbose=verbose)
-                            gfails = 0
+                            # C2 备用池秒切：外网组同样先试备用，全灭才整轮重选
+                            if _failover_to_backup('global', verbose=verbose):
+                                gfails = 0
+                            else:
+                                print('[看门狗] 外网组备用节点不可用，重新优选外网组节点…')
+                                pick_global(verbose=verbose)
+                                gfails = 0
                         finally:
                             _free()
         except Exception as e:
