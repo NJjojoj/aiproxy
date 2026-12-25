@@ -306,7 +306,7 @@ function webTestHtml(s) {
   const row = (label, sv, tv) => {
     tv = tv || [];
     const any = sv && Object.keys(sv).length > 0;
-    const okN = tv.filter(t => { const r = (sv || {})[t.name]; return r && r[0] > 0; }).length;
+    const okN = tv.filter(t => { const r = (sv || {})[t.name]; return r && (t.core ? r[0] > 0 : (r[0] >= 200 && r[0] < 400)); }).length;
     const cls = !any ? '' : (tv.length && okN === tv.length ? 'on' : (okN ? 'warn' : 'bad'));
     return '<div class="wtest"><div class="wtest-h"><b>' + label + '</b><span class="pill ' + cls + '">' + (any ? okN + '/' + tv.length + ' 可达' : '未验证') + '</span></div>' +
       '<div class="hchips">' + verifyChipsHome(sv, tv) + '</div></div>';
@@ -473,7 +473,7 @@ function renderHome(light) {
   const hasStats = st.alive_total != null || st.ai_core_pass != null || st.global_sens_pass != null;
   const gtv = (UI_targets && UI_targets.global) || [];
   const sensTv = gtv.filter(t => !t.core);
-  const sensOk = sensTv.filter(t => { const r = (s.global_verify || {})[t.name]; return r && r[0] > 0; }).length;
+  const sensOk = sensTv.filter(t => { const r = (s.global_verify || {})[t.name]; return r && r[0] >= 200 && r[0] < 400; }).length;
   const extName = s.global_pinned || s.global_selected || '—';
   const extGeo = s.exit_geo || '';
   const regTop = Object.entries(reg).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => esc(k) + ' ' + v).join(' · ');

@@ -1269,9 +1269,11 @@ def stats_alerts():
     """阈值告警（方案 D3）：US 存活 <10 或 AI core 通过 <2 提示补源；外网 IP 敏感站通过 <2 也提示。"""
     out = []
     t = stats_today()
-    us = (t.get('alive_by_region') or {}).get('US')
-    if isinstance(us, int) and us < 10:
-        out.append('US 存活节点仅 %d 个（<10），建议补充订阅源' % us)
+    reg = t.get('alive_by_region')
+    if isinstance(reg, dict):
+        us = int(reg.get('US') or 0)
+        if us < 10:
+            out.append('US 存活节点仅 %d 个（<10），建议补充订阅源' % us)
     ap = t.get('ai_core_pass')
     if isinstance(ap, int) and ap < 2:
         out.append('AI 端点通过节点仅 %d 个（<2），AI 组可能不稳' % ap)
@@ -3741,6 +3743,16 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
 
         def _do_verify():
             r = verify_via_proxy(cidx_ai, timeout=8, checks=checks_ai, light=True)
+            if node_ok_for_ai(r, checks_ai):
+                # light 路径省掉 claude.ai 指纹重探，但 AI 组的 Claude 地区否决不能省：
+                # 候选过了 core 后再探一次，地区被拒的节点照旧否决（challenge 不否决，见 node_ok_for_ai）。
+                for t in checks_ai:
+                    if 'claude.ai' in t[1]:
+                        cst, cnote, ccode, cms = anthropic_probe(opener_proxy(), 8)
+                        r['_claude'], r['_claude_note'] = cst, cnote
+                        if ccode:
+                            r[t[0]] = (ccode, cms)
+                        break
             return node_ok_for_ai(r, checks_ai), r
         ok, res = _verify_cached('ai', n['name'], _do_verify)
         gi = res.get('_ai_geo_info') or {}
@@ -3851,6 +3863,16 @@ def node_ok_for_global(results, checks=None):
     return sum(1 for c in codes if c) >= max(1, len(codes) - 1)
 
 
+def sens_ok(code):
+    """IP 敏感站（Reddit / X / Netflix / Spotify）判定：只有 2xx/3xx 算真实可达；
+    403/429/503 等拒绝/封禁/限流响应按未通过计（与 core 项「任何回包即可达」区分）。"""
+    try:
+        c = int(code or 0)
+    except Exception:
+        return False
+    return 200 <= c < 400
+
+
 def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
     """外网组优选：不挑地区（香港节点也能看 YouTube / Google 搜索），四项通用站 ≥3 有回包即可，对通过的前几个测吞吐选最快。"""
     st = state()
@@ -3902,7 +3924,7 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
             r = verify_via_proxy(list(range(len(checks_g))), timeout=10, checks=checks_g, group='global', light=True)
             return node_ok_for_global(r, checks_g), r
         ok, res = _verify_cached('global', n['name'], _do_verify_g)
-        n['sens'] = sum(1 for i in sens_idx if res.get(checks_g[i][0], (0, 0))[0])
+        n['sens'] = sum(1 for i in sens_idx if sens_ok(res.get(checks_g[i][0], (0, 0))[0]))
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_g[i][0].split(' ')[0], res.get(checks_g[i][0], (0, 0))[0]) for i in cidx_g)
         if sens_idx:
