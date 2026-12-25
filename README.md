@@ -203,3 +203,4 @@ aiproxy/
 <img src="assets/donate-qr.jpg" alt="微信支付收款码" width="280">
 
 - 爱发电：https://ifdian.net/a/Njduan
+<!-- pr-review-bot 链路测试：此行仅用于验证审查机器人，验证后删除 -->
