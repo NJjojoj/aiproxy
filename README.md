@@ -1,9 +1,9 @@
-# aiproxy · 私人专用 AI 专用分流代理（V1.0 正式版）
+# aiproxy · 私人专用 AI 专用分流代理（V1.1.12）
 
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.12-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -31,23 +31,24 @@
 - **双组分流**：`AI` 组（模型 / 编程工具）与外网通用组分别测速、分别固定节点。
 - **真实端点优选**：延迟测速 → Gemini / OpenAI / Anthropic / GitHub 等真实端点复验 → 吞吐测试，固定最快且真能用的节点；不只看延迟。
 - **看门狗自愈**：常驻看门狗按间隔复验当前节点，连续失败自动拉黑并重选；坏节点黑名单带 30 分钟 TTL，临时失败自动释放，不被永久拉黑。
-- **地区池分组**：按国家 / 地区拆分 url-test 池，Google / Gemini 走独立专组，可单独锁地区池。
+- **地区池分组**：按国家 / 地区拆分 url-test 池，可单独锁地区池；Google / Gemini 网页统一走 AI 组。
 - **规则热重载**：`rules/` 两张域名表可在控制台编辑，`reload` 热生效，不换节点、不断连接。
 - **订阅与自建节点**：支持订阅链接 / 本地 YAML；支持粘贴 `ss / vmess / vless / trojan / hysteria2` 分享链接作为自建节点，自建节点优先入选。
 - **Web 控制台**：首页 / 代理 / 订阅 / 连接 / 规则 / 日志 / 测试 / 设置，带离线兜底面板、日志级别筛选、连接排序、流量曲线。
   - **首页仪表盘**（2026-12-20 起，按 Clash Verge 首页组织）：流量统计（累计上下行 / 活动连接 / 内存）、网站测试（AI 与外网通用站可达概览）、IP 信息（出口 IP 归属，多源回退 ip-api 主源 + ipwho.is / ip.sb / freeipapi / ipapi.is / ipinfo.io）、内核信息、系统信息，下接快速开关与接入方式。
   - **测试页**：AI 可用性验证、外网通用站验证（含优先项、黑名单、目标增删）、节点延迟测试（测全部延迟 / 智能优选）、出口地区粗判，均从首页迁入独立页面。
+  - **界面排版（1.1.12）**：首页曲线/图例不再折行、出口信息两列对齐、快速开关整行收尾、接入方式失败可重试；测试页验证卡两列对齐、出口地区紧凑瓷砖；订阅页两列卡片 + 自建节点折叠展开；连接时长、日志时间/级别/正文解析、时间文案统一为可读中文。
 - **程序自更新**：读取根目录 `latest.json` 检查版本，下载更新包覆盖程序文件并自动备份旧版。
 
 ## 前置要求
 
-- Windows 10 / 11。
-- Python 3.9+（发布包已内置运行时；源码运行由启动器自动查找：`AIPROXY_PYTHON` 环境变量 → `py -3` → `python`）。
-- 内核 `mihomo` v1.19.35：发布包已附带；源码运行可用 `setup` 子命令下载并校验。
+- Windows 10 / 11（x64）。
+- 发布包已内置 Python 运行时（`runtime\`）与 mihomo 内核（`bin\mihomo.exe`），**无需另装 Python**，解压即用。
+- 源码运行：需要本机 Python 3.9+（启动器按 `AIPROXY_PYTHON` 环境变量 → `py -3` → `python` 查找），并先运行 `python aiproxy.py setup` 下载内核（约 22 MB，GitHub / 镜像自动回退）。
 
 ## 快速开始
 
-1. 下载发布包 `aiproxy-1.0.0-win-x64.zip`，解压到任意目录。
+1. 在仓库页面点 `aiproxy-1.1.12-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -102,8 +103,8 @@ CMD：`set HTTP_PROXY=http://127.0.0.1:7898 && set HTTPS_PROXY=http://127.0.0.1:
 ## 规则维护
 
 - `rules/ai-domains.txt`：主表，每行一个域名后缀（默认走 AI 组）；`@DIRECT 域名` 强制直连（放最前）；`@PROXY 域名` 走外网通用组。
-- `rules/google-domains.txt`：Google / Gemini 专表，全部 `@AI-Google 域名` → 走 Google 专组，可单独锁地区池。
-- **生效顺序**：主表 `@DIRECT` 例外 → Google 专表 → 主表其余 AI 域名 → 内置通用表 → `MATCH,DIRECT`（`@AI-Google` 必须排在 `googleapis.com` 等父域之前，否则会被父域截胡）。
+- `rules/google-domains.txt`：Google / Gemini 专表，全部 `@AI 域名` → 走 AI 组。
+- **生效顺序**：主表 `@DIRECT` 例外 → Google 专表 → 主表其余 AI 域名 → 内置通用表 → `MATCH,DIRECT`（`@AI` 必须排在 `googleapis.com` 等父域之前，否则会被父域截胡）。
 - 改完 `aiproxy.cmd reload`（热重载，秒级）。
 
 ## 端口与配置
@@ -126,10 +127,10 @@ aiproxy/
 ├─ aiproxy.ico            程序图标
 ├─ tw_nodes.yaml          本地维护的台湾节点订阅（随包分发）
 ├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.0.0-win-x64.zip   发布包
+├─ aiproxy-1.1.12-win-x64.zip   发布包
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
-│  └─ google-domains.txt  Google / Gemini 专表（@AI-Google 专组）
+│  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
 ├─ web/                   控制台前端（index.html / app.js / app.css / favicon）
 └─ tools/                 构建与运维辅助脚本
    ├─ make_icon.py        生成程序图标（依赖 Pillow）
@@ -192,3 +193,13 @@ aiproxy/
 - `aiproxy-*-win-x64.zip`：各版本打包文件，优先用版本号最新的包。
 - `rules/`、`web/`、`tools/`、`docs/`：分流规则、本地页面、辅助工具与文档。
 - 配套订阅仓库：[`NJjojoj/clash-sub`](https://github.com/NJjojoj/clash-sub)。
+
+## 支持作者
+
+这个项目免费开源，如果它帮你省了时间，欢迎打赏支持我继续维护和更新；打赏完全自愿，不影响任何功能。
+
+**微信支付**：扫码即可
+
+<img src="assets/donate-qr.jpg" alt="微信支付收款码" width="280">
+
+- 爱发电：https://ifdian.net/a/Njduan

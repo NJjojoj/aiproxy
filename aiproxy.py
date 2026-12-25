@@ -22,6 +22,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
   python aiproxy.py check [--full]   # 实测矩阵：国内站点 直连/经代理、AI 站点 直连/经代理、速度、系统代理归属、监听
   python aiproxy.py sysproxy on|off|status  # 可选：把系统代理指向本工具（浏览器场景）；国内站点仍 DIRECT
   python aiproxy.py reload            # 改完 rules/ai-domains.txt 后热重载规则（不换节点、不断连接）
+  python aiproxy.py release [--no-push]  # 一键发版：打包自包含 zip + latest.json 并推送 GitHub main
   python aiproxy.py gui              # 控制台（浏览器）+ 内核 + 节点看门狗（5 分钟一验，连续失败自动重选）
 """
 import os, sys, json, time, re, io, base64, secrets, shutil, subprocess, threading, socket
@@ -56,6 +57,7 @@ CORE = os.path.join(BIN, 'mihomo.exe')
 CORE_CFG = os.path.join(RUN, 'config.json')
 CONFIG_PATH = os.path.join(ROOT, 'config.json')
 STATE_PATH = os.path.join(RUN, 'state.json')
+VERIFY_CACHE_PATH = os.path.join(RUN, 'verify_cache.json')
 PID_PATH = os.path.join(RUN, 'mihomo.pid')
 GUI_PID_PATH = os.path.join(RUN, 'gui.pid')
 EDGE_PID_PATH = os.path.join(RUN, 'edge.pid')
@@ -75,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.5'
-VERSION_LABEL = 'V1.1.5 正式版'
+VERSION = '1.1.13'
+VERSION_LABEL = 'V1.1.13 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -164,7 +166,7 @@ SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
 # 不再把 ermaozi / free18 / rip 等上游单独挂进程序：它们已被 clash-sub 聚合，重复挂会重复测速、放大节点池。
 REPO_SUBS = [
     {'name': 'GitHub精选', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
-    {'name': '本地台湾节点', 'url': 'file:tw_nodes.yaml', 'enabled': True},
+    # 2026-12-25：本地台湾节点源 3 个节点全死，GitHub精选 已有存活 TW 节点，默认源不再带它
 ]
 # 节点名含这些地区码就不进 AI 池（Google/OpenAI/Anthropic 对香港出口返回 400 User location is not supported）
 REGION_PAT = {
@@ -187,6 +189,9 @@ DEFAULTS = {
     #   2) pick_best 只在名字命中该地区的存活节点里验，并按真实出口国家码复核，出口不是该国的直接否决。
     # 只按名字过滤不够：免费节点名写 US、出口却可能是别的国家，必须用 chatgpt.com trace 的实际出口复核。
     'ai_region_lock': 'US',
+    # 外网组地区偏好（2026-12-25 加）：按顺序优先验证/入选这些地区的节点，空列表 = 不偏好。
+    # 只影响候选排序，不否决其它地区；IP 敏感站（Reddit/X/Netflix/Spotify）通过项多的优先。
+    'global_region_prefer': ['US', 'JP', 'SG', 'TW', 'HK'],
     'log_level': 'info',
     'rule_sets': {'ai': True, 'global': True, 'reject': False},   # 规则开关：AI 域名 / 外网通用域名 / 广告拦截
     'final': 'DIRECT',     # 都不命中时：DIRECT（国内直连，默认）或 PROXY（全局）
@@ -321,6 +326,12 @@ GLOBAL_VERIFY = [
     ('YouTube', 'https://www.youtube.com/'),
     ('GitHub', 'https://github.com/'),
     ('Telegram', 'https://telegram.org/'),
+    # 2026-12-25：IP 敏感站（非 core，只计分不否决）：机房 IP 常被这些站拦验证码/登录墙，
+    # 优选时通过项多的节点优先，面板也能看到外网组在这些站的实际表现。
+    ('Reddit', 'https://www.reddit.com/', False),
+    ('X', 'https://x.com/', False),
+    ('Netflix', 'https://www.netflix.com/', False),
+    ('Spotify', 'https://www.spotify.com/', False),
 ]
 GLOBAL_CORE = [0, 1, 2, 3]   # 已废弃：core 项改由 config.verify_global 的 core 标志动态决定（core_indices('global')），保留仅供旧脚本引用
 SPEED_URL = 'https://dl.google.com/android/repository/repository2-3.xml'
@@ -416,7 +427,15 @@ def state():
     except Exception:
         mt = 0.0
     if _state is None or mt > _state_mtime:
-        _state = load_json(STATE_PATH, {'pinned': '', 'bad': {}, 'last_verify': {}, 'last_test': 0})
+        fresh = load_json(STATE_PATH, {'pinned': '', 'bad': {}, 'last_verify': {}, 'last_test': 0})
+        if _state is None or not isinstance(fresh, dict):
+            _state = fresh
+        else:
+            # 原地刷新：保持 _state 对象引用不变。若整个替换成新 dict，并发线程/闭包里
+            # 早先取到的 st 会变成过期副本，之后 st[k]=v + save_state() 会被静默写丢
+            # （2026-12-24 实测：pick_best 打印「已固定节点」但 pinned/last_test 未落盘）。
+            _state.clear()
+            _state.update(fresh)
         _state_mtime = mt
         # 空名脏 key 防御：早期版本曾把空名节点写进黑名单，读取时清掉
         for bk in ('bad', 'bad_global'):
@@ -436,6 +455,7 @@ def state():
 def save_state():
     # 合并写回：先取磁盘最新值，再用内存覆盖已知键——避免本进程缓存的旧 state 把
     # 其他实例/命令行刚写盘的键（如 global_pinned、last_verify）整份覆盖回去。
+    global _state_mtime
     disk = load_json(STATE_PATH, {})
     if isinstance(disk, dict):
         disk.update(state())
@@ -562,6 +582,20 @@ GEO_FIELDS = ('query', 'ipVersion', 'continent', 'continentCode', 'country', 'co
               'timezone', 'timezoneAbbr', 'utcOffset', 'isp', 'org', 'as', 'asFull', 'asn', 'asname',
               'domain', 'reverse', 'proxy', 'hosting', 'mobile', 'colo', 'cf_loc', 'source', 'sourceMs')
 GEO_REFRESH_LOCK = threading.Lock()
+# 国别两位码 → 中文名，仅用于面板文案（「美国 US」比光一个 US 好认）。
+# 只收常用国家，其余码原样显示，不编造。
+GEO_CN = {
+    'US': '美国', 'CN': '中国', 'HK': '中国香港', 'TW': '中国台湾', 'MO': '中国澳门',
+    'SG': '新加坡', 'JP': '日本', 'KR': '韩国', 'IN': '印度', 'ID': '印度尼西亚',
+    'MY': '马来西亚', 'TH': '泰国', 'VN': '越南', 'PH': '菲律宾', 'AU': '澳大利亚',
+    'NZ': '新西兰', 'GB': '英国', 'IE': '爱尔兰', 'DE': '德国', 'FR': '法国',
+    'NL': '荷兰', 'BE': '比利时', 'CH': '瑞士', 'AT': '奥地利', 'SE': '瑞典',
+    'NO': '挪威', 'DK': '丹麦', 'FI': '芬兰', 'PL': '波兰', 'CZ': '捷克',
+    'RU': '俄罗斯', 'UA': '乌克兰', 'TR': '土耳其', 'IL': '以色列', 'AE': '阿联酋',
+    'SA': '沙特阿拉伯', 'CA': '加拿大', 'MX': '墨西哥', 'BR': '巴西', 'AR': '阿根廷',
+    'CL': '智利', 'CO': '哥伦比亚', 'ZA': '南非', 'NG': '尼日利亚', 'EG': '埃及',
+    'MG': '马达加斯加', 'SY': '叙利亚', 'IR': '伊朗', 'PK': '巴基斯坦', 'BD': '孟加拉国',
+}
 
 
 def _geo_str(v):
@@ -776,13 +810,174 @@ def geo_probe(opener, timeout=8):
         if not info.get('query'):
             continue
         cc = info.get('countryCode', '')
-        return ('出口 %s（按 IP 粗判）' % (cc or info['query'])), info
+        # 标明归属组：这里是「外网通用组」出口（ip-api.com 在 rules/ai-domains.txt 里是 @PROXY），
+        # 跟 AI 组出口不是同一个 IP；只写「出口 SG」会让主人以为 AI 组也在新加坡。
+        return (exit_geo_text(info, '外网组') or '外网组出口 %s（按 IP 粗判）' % (cc or info['query'])), info
     return '', {}
 
 
 def exit_geo_probe(opener, timeout=8):
     """兼容旧调用：只要文字摘要。"""
     return geo_probe(opener, timeout)[0]
+
+
+# ---------------------------------------------------------------- 出口 IP 回显（AI 组真实出口）
+# 2026-12-25 实测：chatgpt.com/cdn-cgi/trace 的 ip= 已改成返回 Cloudflare 任播地址
+# （2a06:98c1:3101:: / 2606:4700:7:: / 104.18.32.0 / 2607:6bc0::），拿它去查归属会得到
+# 「IP 归属 GB London / CA Montreal」这种与真实出口无关的国别，面板误报，且无法判断 IP 类型。
+# 改成直接取回显出来的真实出口 IP，再按 IP 查归属：国别、机房/住宅、代理标记都对应真实出口。
+ECHO_URLS = [
+    'https://api.ipify.org',      # 纯文本，只回 IPv4
+    'https://icanhazip.com',      # 纯文本，双栈
+    'https://api64.ipify.org',    # 纯文本，双栈
+    'http://myip.ipip.net',       # 纯文本带 ISP，IPv4
+]
+# 这三个域名在 rules/ai-domains.txt 里不带前缀 → 走 AI 组；ipify.org 的 AAAA 曾解析到内网地址，
+# 所以只取 IPv4 文本回显，避免经代理口连到不可达的 IPv6 上。
+IPV4_PAT = re.compile(r'\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b')
+# 内网 / 回环 / CGNAT 段不算出口：命中就当这次没拿到，别把 192.168.x 写进面板
+_PRIVATE_NETS = [
+    (0x0A000000, 0xFF000000), (0xAC100000, 0xFFF00000), (0xC0A80000, 0xFFFF0000),
+    (0x7F000000, 0xFF000000), (0x64400000, 0xFFC00000),
+]
+
+
+def _ip4_is_private(ip):
+    try:
+        a, b, c, d = (int(x) for x in ip.split('.'))
+    except Exception:
+        return True
+    n = (a << 24) | (b << 16) | (c << 8) | d
+    return any((n & mask) == net for net, mask in _PRIVATE_NETS)
+
+
+def echo_exit_ip(opener, timeout=8):
+    """经代理口取当前真实出口 IP（IPv4）；取不到返回空串。
+    并发打各家回显站：pick_best 每个候选节点都要探一次，串行逐个试会把验节点时间翻倍。
+    第一个有效结果为准（都是同一出口，谁先回都一样）。"""
+    def one(url):
+        try:
+            code, _ms, body = http_code_body(opener, url, timeout)
+        except Exception:
+            return ''
+        if code != 200 or not body:
+            return ''
+        m = IPV4_PAT.search(body)
+        if not m:
+            return ''
+        ip = m.group(0)
+        return '' if _ip4_is_private(ip) else ip
+    # 2026-12-25 改：拿到第一个有效结果就返回，剩下的慢站直接取消，不等它们。
+    # 原来用 with 块，退出时会 wait 全部线程——实测 api64.ipify.org 经代理 TLS 失败要拖 3 秒，
+    # 而优选阶段每个候选节点都要探一次，白等的那几秒会累加到整轮优选上。
+    ex = ThreadPoolExecutor(max_workers=len(ECHO_URLS))
+    try:
+        futs = [ex.submit(one, u) for u in ECHO_URLS]
+        for f in as_completed(futs):
+            try:
+                ip = f.result()
+            except Exception:
+                ip = ''
+            if ip:
+                return ip
+        return ''
+    except Exception:
+        return ''
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+_IP_GEO_CACHE = {}          # ip -> (时间戳, info)；同一出口 IP 10 分钟内不重复查归属
+IP_GEO_CACHE_TTL = 600
+
+
+def ip_geo_info(ip, timeout=8):
+    """按指定 IP 查归属（走直连：这些站经 AI 组访问会超时，实测见 ai_exit_probe 说明）。
+    2026-12-25：加 IP 级缓存。优选时多个候选节点常共用同一个出口 IP（同一机房/同一上游），
+    每次重查归属要 0.5–3 秒，缓存后第 2 个起直接命中。"""
+    if not ip:
+        return {}
+    hit = _IP_GEO_CACHE.get(ip)
+    if hit and time.time() - hit[0] < IP_GEO_CACHE_TTL:
+        return dict(hit[1])
+    lookup = opener_direct()
+    # 2026-12-25：多源并发取首个有效结果。原来串行回退，ip-api 一慢（实测 9.7s）就整段拖长；
+    # 并发后谁先回用谁，冷缓存查询从 ~10s 降到 ~1-2s。
+    def one(src):
+        name, tpl = src
+        try:
+            code, ms, text = http_code_body(lookup, tpl % ip, timeout=timeout)
+            if code != 200:
+                return None
+            g = _geo_norm(GEO_PARSERS[name](json.loads(text)), name, ms)
+            if g.get('query') == ip and (g.get('countryCode') or g.get('isp') or g.get('org')):
+                return g
+        except Exception:
+            return None
+        return None
+    ex = ThreadPoolExecutor(max_workers=len(AI_GEO_IP_SOURCES))
+    try:
+        futs = [ex.submit(one, s) for s in AI_GEO_IP_SOURCES]
+        for f in as_completed(futs, timeout=max(timeout, 1) * 2):
+            try:
+                g = f.result()
+            except Exception:
+                g = None
+            if g:
+                _IP_GEO_CACHE[ip] = (time.time(), dict(g))
+                return g
+    except Exception:
+        pass
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    return {}
+
+
+def geo_region_text(cc, detail=''):
+    """国别两位码 → 中文常用写法，用于面板文案；未知码原样返回。"""
+    c = str(cc or '').upper()
+    if not c:
+        return ''
+    cn = GEO_CN.get(c)
+    return ('%s %s' % (cn, c)) if cn else c
+
+
+def exit_geo_text(gi, group_label, code=''):
+    """出口摘要：归属库国别为准（现在拿的是真实出口 IP，不再有任播误判），
+    Cloudflare loc 不一致时括注出来。2026-12-25 前用 loc 优先，是因为旧 IP 来源是
+    Cloudflare 任播地址、归属库不可信；换成回显真实 IP 后归属库才可信。"""
+    gi = gi if isinstance(gi, dict) else {}
+    cc, loc = exit_codes(gi)
+    ip = gi.get('query') or ''
+    if not cc and not loc and not ip:
+        return ''
+    parts = [geo_region_text(cc or loc) or ip]
+    if cc and loc and cc != loc:
+        parts.append('Cloudflare 判定 %s' % loc)
+    elif not cc and loc:
+        parts.append('Cloudflare 判定')
+    detail = gi.get('city') or gi.get('isp') or gi.get('org') or ''
+    if detail:
+        # Cloudflare 网段：城市是 CF 边缘位置，不是落地机房位置，必须标出来
+        if exit_cf_edge(gi) and gi.get('city'):
+            detail += '（Cloudflare 边缘）'
+        parts.append(detail)
+    # 2026-12-25：带上 ASN。实测同一个「美国」出口，AS13335 是 Cloudflare WARP 落地，
+    # AS31898 是 Oracle 机房，AS201106 是 Spartan Host；只看城市和「机房出口」三者无法区分。
+    asn = str(gi.get('as') or gi.get('asname') or '').strip()
+    if asn and asn not in detail:
+        parts.append(asn[:32])
+    kind = exit_residential(gi)
+    if kind is not None:
+        parts.append('住宅出口' if kind else '机房出口')
+    txt = '%s出口 %s' % (group_label, ' · '.join(parts))
+    if ip:
+        txt += '（%s）' % ip
+    if code:
+        cc2, loc2 = exit_codes(gi)
+        if any(e and e != code for e in (cc2, loc2)):
+            txt += ' ← 与地区锁 %s 不符' % code
+    return txt
 
 
 AI_TRACE_URL = 'https://chatgpt.com/cdn-cgi/trace'
@@ -796,61 +991,65 @@ AI_GEO_IP_SOURCES = [
 ]
 
 
-def ai_exit_probe(opener, timeout=8):
-    """AI 组出口探测：经 AI 组访问 chatgpt.com 的 trace（AI 网站实际看到的出口），
-    再拿这个 IP 查归属。返回 (摘要, info)；失败返回 ('', {})，不覆盖上次结果。
+def ai_geo_label(info):
+    """AI 组出口摘要。
+    2026-12-25 改口径：以前「国别以 Cloudflare loc 为准」，是因为 IP 来源是 trace 里的
+    `ip=`，而它已改成返回 Cloudflare 任播地址（实测 2a06:98c1:3101:: 等），归属库查的是
+    任播、不是节点真实出口，只能拿 loc 兜。现在改成用回显站取真实出口 IP 再查归属，
+    归属库重新可信：国别以归属库为准，loc 不一致时括注，两个视角都留痕。"""
+    return exit_geo_text(info, 'AI 组')
 
-    2026-12-23 主人要求「AI 网站看到的也要在美国」——判定口径以 trace 的 loc 为准：
-    loc 是 Cloudflare 依据真实出口判给 AI 网站的国别，比第三方 IP 库更接近站点看到的。
-    实测（2026-12-23 15:2x）所有归属查询站走 AI 代理都超时，只有直连才通，
-    所以归属查询改用直连；直连也拿不到时用 trace 的 loc 兜底，不把已知国别丢掉。"""
-    info = {}
-    try:
-        stc, _ms0, body = http_code_body(opener, AI_TRACE_URL, timeout=timeout)
-        m = re.search(r'^ip=([0-9a-fA-F.:]+)\s*$', body or '', re.M)
-        if stc != 200 or not m:
-            return '', {}
-        info['query'] = m.group(1)
-        m = re.search(r'^colo=([A-Za-z0-9]+)\s*$', body or '', re.M)
-        if m:
-            info['colo'] = m.group(1).upper()
-        # Cloudflare 判给本站点的国别（两位码），AI 网站看到的就是它
-        m = re.search(r'^loc=([A-Za-z]{2})\s*$', body or '', re.M)
-        if m:
-            info['cf_loc'] = m.group(1).upper()
-    except Exception:
+
+def ai_exit_probe(opener, timeout=8):
+    """AI 组出口探测：取 AI 组真实出口 IP 并查归属。返回 (摘要, info)；
+    失败返回 ('', {})，不覆盖上次结果。
+
+    两步走：
+    1) 经 AI 组打 chatgpt.com/cdn-cgi/trace，只取 loc/colo（AI 站点实际看到的国别与机房）。
+       注意 trace 的 `ip=` 已是 Cloudflare 任播地址，不能拿去查归属（2026-12-25 实测）。
+    2) 经 AI 组打出口 IP 回显站（rules/ai-domains.txt 里走 AI 组），拿真实出口 IP，
+       再按该 IP 查归属 —— 归属查询本身走直连（这些站经 AI 代理会超时，见 2026-12-23 实测）。"""
+    # 2026-12-25 改：trace 与回显站并发。两者互不依赖（trace 只要 loc/colo，IP 来自回显站），
+    # 原来串行做要等 trace 先返回，逐节点验证时每次多花一个 RTT 段。
+    trace = {}
+    box = {}
+
+    def do_trace():
+        try:
+            stc, _ms0, body = http_code_body(opener, AI_TRACE_URL, timeout=timeout)
+            if stc == 200 and body:
+                m = re.search(r'^colo=([A-Za-z0-9]+)\s*$', body, re.M)
+                if m:
+                    box['colo'] = m.group(1).upper()
+                # Cloudflare 判给本站点的国别（两位码），AI 网站看到的就是它
+                m = re.search(r'^loc=([A-Za-z]{2})\s*$', body, re.M)
+                if m:
+                    box['cf_loc'] = m.group(1).upper()
+        except Exception:
+            pass
+
+    def do_echo():
+        try:
+            box['ip'] = echo_exit_ip(opener, timeout)
+        except Exception:
+            pass
+
+    ths = [threading.Thread(target=do_trace, daemon=True), threading.Thread(target=do_echo, daemon=True)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join(timeout + 2)
+    trace = {'colo': box.get('colo', ''), 'cf_loc': box.get('cf_loc', '')}
+    trace = {k: v for k, v in trace.items() if v}
+    ip = box.get('ip', '')
+    if not ip:
         return '', {}
-    ip = info['query']
-    lookup = opener_direct()   # 归属查询走直连：这些站走 AI 代理全部超时（实测见函数说明）
-    try:
-        deadline = time.time() + max(timeout, 1) * 2
-        for name, tpl in AI_GEO_IP_SOURCES:
-            if time.time() > deadline:
-                break
-            try:
-                t0 = time.time()
-                code, ms, text = http_code_body(lookup, tpl % ip, timeout=timeout)
-                if code != 200:
-                    continue
-                g = _geo_norm(GEO_PARSERS[name](json.loads(text)), name, ms)
-                if g.get('query') == ip and (g.get('countryCode') or g.get('isp') or g.get('org')):
-                    g['colo'] = info.get('colo', '')
-                    g['cf_loc'] = info.get('cf_loc', '')
-                    info = g
-                    break
-            except Exception:
-                continue
-    except Exception:
-        pass
-    if info.get('countryCode'):
-        cc = info['countryCode']
-        extra = info.get('city') or info.get('isp') or info.get('org') or '归属未取到'
-    else:
-        # 归属库全挂：用 Cloudflare 的 loc 兜底，至少让地区锁能判定，别显示「未知」
-        cc = info.get('cf_loc', '')
-        extra = ('Cloudflare 判定' + (' · ' + info['colo'] if info.get('colo') else '')) if cc else '归属未取到'
-    label = cc or ip
-    return ('AI 出口 %s（%s）' % (label, extra)), info
+    info = ip_geo_info(ip, timeout) or {'query': ip}
+    if trace.get('colo'):
+        info['colo'] = trace['colo']
+    if trace.get('cf_loc'):
+        info['cf_loc'] = trace['cf_loc']
+    return ai_geo_label(info), info
 
 
 def remember_ai_geo(res, st=None):
@@ -862,9 +1061,7 @@ def remember_ai_geo(res, st=None):
             st['ai_geo_info'] = merge_geo_info(st.get('ai_geo_info'), gi)
             st['ai_geo_time'] = int(time.time())
             info = st['ai_geo_info']
-            label = info.get('countryCode') or info.get('query')
-            extra = info.get('city') or info.get('isp') or info.get('org') or '归属未取到'
-            st['ai_exit_geo'] = ('AI 出口 %s（%s）' % (label, extra)) if label else res.get('_ai_geo', '')
+            st['ai_exit_geo'] = ai_geo_label(info) or res.get('_ai_geo', '')
             # 2026-12-22：手动切节点后的完整验证也走这里；同步当前 AI.now，
             # 否则 ai_geo_time 很新时状态接口不会触发后台刷新，界面会长期显示旧节点名。
             try:
@@ -916,7 +1113,11 @@ def remember_geo(res, st=None):
         if isinstance(gi, dict) and gi.get('query'):
             st['geo_info'] = merge_geo_info(st.get('geo_info'), gi)
             st['geo_time'] = int(time.time())
-        if res.get('_geo'):
+        if st.get('geo_info'):
+            # 标注归属组：这条查的是「外网通用组」出口（ip-api.com 在 rules/ai-domains.txt 里是 @PROXY），
+            # 与 AI 组出口是两个不同 IP。以前只写「出口 SG」，主人看面板以为 AI 也在新加坡。
+            st['exit_geo'] = exit_geo_text(st['geo_info'], '外网组') or res.get('_geo')
+        elif res.get('_geo'):
             st['exit_geo'] = res.get('_geo')
     except Exception:
         pass
@@ -997,6 +1198,64 @@ def verify_public(results):
     return {k: list(v) for k, v in results.items() if not k.startswith('_')}
 
 
+# ---------------------------------------------------------------- 每日统计与阈值告警（2026-12-25 加）
+STATS_PATH = os.path.join(RUN, 'stats.json')
+STATS_KEEP_DAYS = 14
+
+
+def _stats_load():
+    d = load_json(STATS_PATH, {})
+    return d if isinstance(d, dict) else {}
+
+
+def stats_today():
+    return _stats_load().get(time.strftime('%Y-%m-%d'), {})
+
+
+def stats_record(**kw):
+    """按天累计运行统计（存活数、通过率等）写 run/stats.json，保留最近 14 天。"""
+    try:
+        d = _stats_load()
+        day = time.strftime('%Y-%m-%d')
+        cur = d.get(day) if isinstance(d.get(day), dict) else {}
+        cur.update(kw)
+        cur['updated'] = int(time.time())
+        d[day] = cur
+        for k in sorted(d.keys())[:-STATS_KEEP_DAYS]:
+            d.pop(k, None)
+        save_json(STATS_PATH, d)
+    except Exception:
+        pass
+
+
+def stats_alerts():
+    """阈值告警（方案 D3）：US 存活 <10 或 AI core 通过 <2 提示补源；外网 IP 敏感站通过 <2 也提示。"""
+    out = []
+    t = stats_today()
+    us = (t.get('alive_by_region') or {}).get('US')
+    if isinstance(us, int) and us < 10:
+        out.append('US 存活节点仅 %d 个（<10），建议补充订阅源' % us)
+    ap = t.get('ai_core_pass')
+    if isinstance(ap, int) and ap < 2:
+        out.append('AI 端点通过节点仅 %d 个（<2），AI 组可能不稳' % ap)
+    gp = t.get('global_sens_pass')
+    if isinstance(gp, int) and gp < 2:
+        out.append('外网 IP 敏感站通过节点仅 %d 个（<2），建议补充订阅源' % gp)
+    return out
+
+
+def global_region_prefer():
+    """外网组地区偏好（config.global_region_prefer）：默认 US/JP/SG/TW/HK；空列表 = 不偏好。"""
+    val = cfg().get('global_region_prefer')
+    if val is None:
+        return ['US', 'JP', 'SG', 'TW', 'HK']
+    if isinstance(val, str):
+        val = [x.strip().upper() for x in val.split(',') if x.strip()]
+    if not isinstance(val, list):
+        return ['US', 'JP', 'SG', 'TW', 'HK']
+    return [str(x).strip().upper() for x in val if str(x).strip()]
+
+
 def verify_targets(group='ai'):
     """运行时验证目标 [(name, url, core)]（照 Clash Verge test_list 模式可自定义）：
     config.verify_ai / verify_global 优先，空或缺省回退内置模板。
@@ -1013,8 +1272,12 @@ def verify_targets(group='ai'):
                 out.append((str(t['name']), str(t['url']), bool(t.get('core'))))
         if out:
             return out
-    for i, (n, u) in enumerate(default):
-        core = default_core if default_core is not None else i < 3
+    for i, t in enumerate(default):
+        n, u = t[0], t[1]
+        if len(t) > 2:
+            core = bool(t[2])
+        else:
+            core = default_core if default_core is not None else i < 3
         out.append((n, u, core))
     return out
 
@@ -1224,24 +1487,29 @@ def ai_lock_label(code):
 
 
 def exit_country(gi):
-    """一次出口探测结果里能确定的国别：优先第三方 IP 库，其次 Cloudflare 的 loc。
-    两者都有却不一致时以第三方为准（归属库更细），但返回给调用方的是大写两位码。"""
+    """一次出口探测结果里节点真实出口的国别：以归属库为准（现在 IP 来源是回显站取到的
+    真实出口 IP，归属库定位可信），缺归属库才退回 Cloudflare loc。
+    2026-12-24 时是 loc 优先，因为那时 IP 来自 trace 的任播地址；2026-12-25 换源后口径反过来。"""
     gi = gi if isinstance(gi, dict) else {}
     return str(gi.get('countryCode') or gi.get('cf_loc') or '').upper()
 
 
 def exit_codes(gi):
-    """返回 (归属库国别, Cloudflare loc)，都大写；没有的为空串。
-    AI 网站看到的出口就是 loc，所以地区锁要求两者（已知时）都等于锁定地区。"""
+    """返回 (归属库国别, Cloudflare loc)，都大写；没有的为空串。仅供展示/比对。"""
     gi = gi if isinstance(gi, dict) else {}
     return (str(gi.get('countryCode') or '').upper(), str(gi.get('cf_loc') or '').upper())
 
 
 def lock_mismatch(gi, code):
-    """出口与锁定地区不符：任一已知国别不等于 code 就算不符（loc 是 AI 网站看到的那个）。"""
+    """出口与锁定地区不符：归属库国别与 Cloudflare loc 任一已知且不等于锁定地区 → 不符。
+    两个源现在都对着真实出口（归属库查的是回显站取到的真实出口 IP，loc 是 Cloudflare
+    按实际接入判的），任一不符都当不符 —— 主人要的是「AI 网站看到的也在该国」，
+    宁可少一个候选，也不能放过「IP 注册 US、实际路由到欧洲」的节点。
+    两个源都缺时才不否决（探不到不等于不符，交给端点验证兜）。"""
     if not code:
         return False
-    return any(x and x != code for x in exit_codes(gi))
+    cc, loc = exit_codes(gi)
+    return any(e and e != code for e in (cc, loc))
 
 
 def name_in_region(name, code):
@@ -1253,6 +1521,51 @@ def name_in_region(name, code):
         return bool(re.search(pat, str(name), re.I))
     except re.error:
         return False
+
+
+# ---------------------------------------------------------------- 出口 IP 类型（机房 / 住宅）
+# 2026-12-25 主人实测：Capy 免费档不只看国别，还看数据中心 IP——出口 loc=US 但
+# 209.141.54.235（FranTech 机房，ip-api 标 proxy=true hosting=true）仍报 Region unsupported。
+# 所以选节点时在「国别对」之上再叠一层「IP 类型」，住宅出口优先。
+RESIDENTIAL_NAME_PAT = re.compile(r'住宅|Residential', re.I)
+
+
+def node_is_residential(name):
+    """自建住宅出口节点：名字带「住宅 / Residential」（run/custom_nodes.json 里人工标注，可信度高于地区码）。"""
+    if not name:
+        return False
+    try:
+        return bool(RESIDENTIAL_NAME_PAT.search(str(name)))
+    except re.error:
+        return False
+
+
+def exit_cf_edge(gi):
+    """出口是否落在 Cloudflare 自家网段（AS13335）。2026-12-25 实测：
+    #64 的回显 IP 是 172.67.72.0 / 104.26.0.0，归属库报 Newark / San Francisco —— 那是 CF 边缘
+    节点的位置，不是这台节点的机房位置；这类节点是 WARP 落地，城市不可当落地城市用。"""
+    gi = gi if isinstance(gi, dict) else {}
+    s = ' '.join(str(gi.get(k) or '') for k in ('as', 'asFull', 'asname', 'isp', 'org')).lower()
+    return 'as13335' in s or 'cloudflare' in s
+
+
+def exit_residential(gi):
+    """出口 IP 是否住宅：ip-api 的 proxy 与 hosting 都为 false 才算住宅；
+    这两字段没取到时（走了别的归属源）返回 None = 未知，既不当住宅优先也不否决。"""
+    gi = gi if isinstance(gi, dict) else {}
+    # 注意：探测结果经 _geo_norm → _geo_str 统一转成了字符串，这里拿到的是 'true'/'false' 而不是布尔，
+    # 直接写 `is True` 会永远判不中（2026-12-25 实测踩过）。统一按字符串小写比对。
+    def _flag(v):
+        if v is True or v is False:
+            return v
+        s = str(v).strip().lower() if v is not None else ''
+        return True if s == 'true' else (False if s == 'false' else None)
+    p, h = _flag(gi.get('proxy')), _flag(gi.get('hosting'))
+    if p is True or h is True:
+        return False            # 任一项标了代理/机房即视为数据中心出口
+    if p is False and h is False:
+        return True
+    return None                 # 字段缺失（别的归属源）→ 未知
 
 
 # ---------------------------------------------------------------- 进程管理
@@ -2010,6 +2323,26 @@ def _dedupe_conf_text(text, gseen):
     return ''.join(head + out + tail), skipped, kept
 
 
+def _sub_yaml_check(text):
+    """订阅内容（Clash YAML）语法预检：可选依赖 PyYAML，没装或非结构性错误返回 None（不拦）。
+    只把 ParserError / ScannerError 这类结构性语法错误判为坏（False），避免误伤 mihomo
+    私有关键字导致的其它解析异常。2026-12-24 实测：上游某次提供坏 YAML（节点 map 里
+    孤立 `- h2` 列表项），旧逻辑照写覆盖缓存，mihomo 加载该 provider 整批失败（整源节点消失）。"""
+    try:
+        import yaml
+    except Exception:
+        return None
+    try:
+        yaml.safe_load(text)
+        return True
+    except Exception as e:
+        if type(e).__name__ in ('ParserError', 'ScannerError'):
+            msg = str(e).splitlines()[0][:160]
+            print('    - YAML 语法错误：%s' % msg)
+            return False
+        return None
+
+
 def normalize_subscription(data):
     """订阅内容 → 节点 dict 列表（Clash YAML 由内核解析，这里只处理 base64 分享链接格式）。"""
     text = data.decode('utf-8', 'replace') if isinstance(data, bytes) else data
@@ -2284,11 +2617,17 @@ def cmd_sub_update(only=None):
         out = SUBS + os.sep + s['name'] + '.yaml'
         if nodes is None:
             txt = data.decode('utf-8', 'replace')
+            if _sub_yaml_check(txt) is False:
+                print('  ✗ %-20s 源内容 YAML 语法损坏，保留旧缓存不覆盖' % s['name'])
+                continue
             raw_cnt = len(re.findall(r'(?m)^\s*-?\s*[\'"]?type[\'"]?\s*:\s*[\'"]?\w+', txt))
             kind, cnt = 'clash-yaml', raw_cnt
             nt, skipped, kept = (None, 0, 0)
             if dedupe_on:
                 nt, skipped, kept = _dedupe_conf_text(txt, gseen)
+            if nt is not None and _sub_yaml_check(nt) is False:
+                print('    - 去重后内容 YAML 异常，改用原内容写入')
+                nt, skipped, kept = (None, 0, 0)
             if nt is not None:
                 gdup += skipped
                 cnt = kept
@@ -3009,7 +3348,9 @@ GROUP_TYPES = {'Direct', 'Reject', 'RejectDrop', 'Selector', 'URLTest', 'Fallbac
 
 
 _ALL_NODES = {'t': 0.0, 'v': None}
-ALL_NODES_TTL = 2.0     # 秒；/providers/proxies 实测 47–50ms，status 每次重采 + 代理页 6s 轮询都要它
+ALL_NODES_TTL = 5.0     # 秒；/providers/proxies 实测 47–50ms。2026-12-25 由 2s 放宽到 5s：
+                        # 页面 2.5s 轮询 + 代理页 6s 轮询，2s TTL 几乎每轮都要穿透一次内核；
+                        # 切节点 / 测速完成后都会显式 all_nodes_invalidate()，不会读到旧值。
 
 
 def all_nodes():
@@ -3087,7 +3428,9 @@ def test_all_delays(workers=8, timeout=None, group=None):
         except Exception:
             pass
     if group_ok:
-        # group 接口返回后，provider 里的 history/alive 已被内核更新；重新读一遍拿准确状态
+        # group 接口返回后，provider 里的 history/alive 已被内核更新；重新读一遍拿准确状态。
+        # 2026-12-25：TTL 放宽到 5 秒后这里必须显式失效，否则测速够快时会读到缓存里的旧 history。
+        all_nodes_invalidate()
         try:
             fresh = {n['name']: n for n in all_nodes()}
         except Exception:
@@ -3115,12 +3458,38 @@ def test_all_delays(workers=8, timeout=None, group=None):
         save_state()
     except Exception:
         pass
+    # 每日统计（2026-12-25 加）：按来源 / 地区记存活数，供控制台与阈值告警使用
+    try:
+        by_src, by_reg = {}, {}
+        alive_n = [n for n in nodes if n['alive']]
+        for n in alive_n:
+            src = n.get('provider') or '?'
+            by_src[src] = by_src.get(src, 0) + 1
+            for code, _label, _pat in AI_POOLS:
+                if name_in_region(n['name'], code):
+                    by_reg[code] = by_reg.get(code, 0) + 1
+                    break
+        stats_record(alive_by_source=by_src, alive_by_region=by_reg,
+                     alive_total=len(alive_n), nodes_total=len(nodes))
+    except Exception:
+        pass
     return nodes
 
 
 def select_node(name, group=None):
     all_nodes_invalidate()      # 切节点后内核的 now/alive 立刻变，别让 2 秒缓存报旧值
     return api('PUT', '/proxies/%s' % q(group or GROUP), {'name': name}, timeout=10)
+
+
+def select_ok(r):
+    """mihomo 切换成功返回 HTTP 204 空体（api() 得 {}）；失败可能是 {'error':...}（请求异常/超时）
+    或 HTTP 200 + {'message': 'Selector update error: proxy not exist'}（节点不在组里）。
+    判定成功必须两个键都排除，否则不存在的节点会被误判成功。"""
+    if r is False:
+        return False
+    if isinstance(r, dict):
+        return not r.get('error') and not r.get('message')
+    return True
 
 
 def close_all_connections():
@@ -3138,11 +3507,14 @@ def current_selection(group=None):
     return r.get('now', ''), r
 
 
-def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai'):
+def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai', light=False):
     """通过本机代理端口访问各检查项；AI 组走 AI 组代理，global 组走外网组。
-    checks 可传 [(name, url)] 或 [(name, url, core)]；缺省用 verify_targets(group)（config 自定义优先）。"""
+    checks 可传 [(name, url)] 或 [(name, url, core)]；缺省用 verify_targets(group)（config 自定义优先）。
+    light=True 用于优选阶段的候选筛查（2026-12-25 加）：只跑判定必需的项——
+    全部检查项一次并发、失败不串行补测、不探外网组出口归属、不跑 claude.ai 指纹重探；
+    AI 组仍探真实出口（地区锁判定要用）。完整验证留给最终入选节点。"""
     checks = [(t[0], t[1]) for t in (checks if checks is not None else verify_targets(group))]
-    idx = indices if indices is not None else range(len(checks))
+    idx = list(indices if indices is not None else range(len(checks)))
     results = {}
     op = opener_proxy()
 
@@ -3150,21 +3522,24 @@ def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai'):
         label, url = checks[i]
         results[label] = http_code(op, url, timeout)
     with ThreadPoolExecutor(max_workers=4) as ex:
-        list(ex.map(one, list(idx)))
+        list(ex.map(one, idx))
     # 并发打同一节点容易把慢站（多跳重定向的站点）挤成 0；失败的项串行补测一次再下结论
     retry = [i for i in idx if results.get(checks[i][0], (0, 0))[0] == 0]
-    if retry and len(list(idx)) > 1:
+    if retry and len(idx) > 1 and not light:
         for i in retry:
             label, url = checks[i]
             results[label] = http_code(op, url, max(timeout, 25))
     # 顺手记一次出口地区（只给控制台显示，不参与判定）
-    results['_geo'], results['_geo_info'] = geo_probe(op, timeout)
+    if light:
+        results['_geo'], results['_geo_info'] = '', {}
+    else:
+        results['_geo'], results['_geo_info'] = geo_probe(op, timeout)
     if group == 'ai':
         # AI 组出口另探一次：AI 站点走 AI 组，跟外网组的出口不是同一个
         results['_ai_geo'], results['_ai_geo_info'] = ai_exit_probe(op, timeout)
     # AI 组里带 Claude 目标时，用浏览器指纹头重探一次：地区被拒 / CF 拦截的节点不能用（403 不算「有回包」）。
     # 注意遍历完整 checks 而不是 idx：Claude 默认是 core=false，idx 里没有它，但判定仍要看它。
-    if group == 'ai':
+    if group == 'ai' and not light:
         for label, url in checks:
             if 'claude.ai' in url:
                 cst, cnote, ccode, cms = anthropic_probe(op, timeout)
@@ -3202,6 +3577,58 @@ def node_ok_for_ai(results, checks=None):
     # 不否决节点；仅出口地区被拒(region)记为不可用。探测结果仍在控制台展示。
     claude_blocked = results.get('_claude') == 'region'
     return (not claude_blocked) and sum(1 for c in codes if c) >= need
+
+
+_VERIFY_CACHE = {}   # (组, 节点名) -> (时间戳, ok, res)；10 分钟内同一节点不重复做真实端点验证
+VERIFY_CACHE_TTL = 600
+_VERIFY_CACHE_LOADED = [False]
+
+
+def _verify_cache_load():
+    """验证缓存落盘恢复（C1 优选提速的落盘部分）：进程重启（start-fast / 看门狗重选）后
+    10 分钟内的验证结果仍然有效，候选节点不必重验一遍。坏文件静默忽略。"""
+    if _VERIFY_CACHE_LOADED[0]:
+        return
+    _VERIFY_CACHE_LOADED[0] = True
+    try:
+        d = load_json(VERIFY_CACHE_PATH, {})
+        now = time.time()
+        for k, v in d.items():
+            try:
+                ts, ok, res = v
+                if now - ts >= VERIFY_CACHE_TTL:
+                    continue
+                group, name = k.split('|', 1)
+                _VERIFY_CACHE[(group, name)] = (ts, ok, dict(res))
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
+def _verify_cache_flush():
+    """把未过期的验证缓存写盘；res 里的 (code, ms) 元组转成列表，读回来照常按 [0] 取码。"""
+    try:
+        now = time.time()
+        d = {}
+        for (group, name), (ts, ok, res) in _VERIFY_CACHE.items():
+            if now - ts < VERIFY_CACHE_TTL:
+                d['%s|%s' % (group, name)] = [ts, ok, {rk: (list(rv) if isinstance(rv, tuple) else rv) for rk, rv in res.items()}]
+        save_json(VERIFY_CACHE_PATH, d)
+    except Exception:
+        pass
+
+
+def _verify_cached(group, name, fn):
+    _verify_cache_load()
+    key = (group, name)
+    hit = _VERIFY_CACHE.get(key)
+    if hit and time.time() - hit[0] < VERIFY_CACHE_TTL:
+        return hit[1], hit[2]
+    ok, res = fn()
+    _VERIFY_CACHE[key] = (time.time(), ok, res)
+    _verify_cache_flush()
+    return ok, res
 
 
 def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
@@ -3249,6 +3676,13 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     cand = alive[:max(top, scan)]
     if lock:
         cand = alive[:]          # 地区锁下候选本来就少，全验一遍，别被 top/scan 截断
+        # 住宅出口优先验、优先入选：Capy 等服务除国别还看数据中心 IP，机房 US 节点 loc=US 也会被拒。
+        # 排序只把住宅提到前面，不动延迟次序；住宅节点全都验不过时自然落到机房节点（兜底不变）。
+        res_first = [n for n in cand if node_is_residential(n['name'])]
+        if res_first:
+            cand = res_first + [n for n in cand if not node_is_residential(n['name'])]
+            if verbose:
+                print('住宅出口节点 %d 个，优先验证（其余 %d 个排后）' % (len(res_first), len(cand) - len(res_first)))
     if not cand:
         if verbose:
             print('没有存活节点。')
@@ -3260,18 +3694,21 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             break
         verified += 1
         select_node(n['name'])
-        res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
-        ok = node_ok_for_ai(res, checks_ai)
-        exit_cc = ''
-        exit_loc = ''
+
+        def _do_verify():
+            r = verify_via_proxy(cidx_ai, timeout=8, checks=checks_ai, light=True)
+            return node_ok_for_ai(r, checks_ai), r
+        ok, res = _verify_cached('ai', n['name'], _do_verify)
         gi = res.get('_ai_geo_info') or {}
+        exit_cc, exit_loc = exit_codes(gi)
+        exit_res = exit_residential(gi)
+        reject = ''
         if lock:
             # 名字筛不掉「名写 US、出口却是 FR/DE」的节点，这里按真实出口复核：
-            # 归属库国别 + Cloudflare loc（AI 网站看到的就是 loc）任一已知且不等于锁定地区 → 否决
-            # （不写黑名单，是地区不符不是节点坏）。
-            gi = res.get('_ai_geo_info') or {}
-            exit_cc, exit_loc = exit_codes(gi)
+            # 归属库国别（回显站取到的真实出口 IP 的归属）+ Cloudflare loc 任一已知且
+            # 不等于锁定地区 → 否决（不写黑名单，是地区不符不是节点坏）。
             if lock_mismatch(gi, lock):
+                reject = '与地区锁 %s 不符' % lock
                 ok = False
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_ai[i][0].split(' ')[0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai)
@@ -3279,24 +3716,43 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             line += '  ← Claude %s' % (res.get('_claude_note') or res.get('_claude'))
         if lock:
             parts = []
-            if exit_loc:
-                parts.append('loc %s' % exit_loc)
-            if exit_cc and exit_cc != exit_loc:
-                parts.append('库 %s' % exit_cc)
-            line += '  ← 出口 %s' % (' '.join(parts) if parts else '未知')
+            if exit_cc:
+                parts.append(geo_region_text(exit_cc))
+            if exit_loc and exit_loc != exit_cc:
+                parts.append('CF %s' % exit_loc)
+            city = gi.get('city') or ''
+            if city:
+                parts.append(city + '（CF 边缘）' if exit_cf_edge(gi) else city)
+            # ASN 决定这个出口「是谁家的」：Cloudflare(AS13335) 是 WARP 落地，
+            # Oracle/AWS/等是机房直出，住宅 ISP 才算家宽。只看城市分不出这些差别。
+            asn = str(gi.get('as') or gi.get('asname') or gi.get('isp') or '').strip()
+            if asn:
+                parts.append(asn[:28])
+            if exit_res is not None:
+                parts.append('住宅' if exit_res else '机房')
+            ip = gi.get('query') or ''
+            if ip:
+                parts.append(ip)
+            if reject:
+                parts.append(reject)      # 2026-12-25：否决原因并入出口行，原来重复打印两段「出口 …」
+            line += '  ← 出口 %s' % (' · '.join(parts) if parts else '未知')
         if verbose:
             print(line)
         if ok:
             n['verify'] = {k: list(v) for k, v in res.items()}
             n['exit_cc'] = exit_cc or exit_loc
+            n['res_exit'] = exit_res
             passed.append(n)
             st['bad'].pop(n['name'], None)
             if len(passed) >= want:
                 break
         else:
-            if not (lock and lock_mismatch(gi if lock else {}, lock)):
-                st['bad'][n['name']] = int(time.time())
-                save_state()
+            # 出口地区不符也进黑名单：这类节点名字写着 US、真实出口却是 SG/DE/ID/NL，
+            # 延迟往往最低（实测 411 只有 73ms，排在候选第一位），不封就每轮优选都要先把它验一遍再否决。
+            # 2026-12-25 实测 7 个候选里 3 个是这种。BAD_TTL(30 分钟) 到期自动释放，不会永久封杀。
+            st['bad'][n['name']] = int(time.time())
+            save_state()
+    stats_record(ai_core_pass=len(passed), ai_verified=verified)
     if not passed:
         # 退回自动选择
         select_node(GROUP_AUTO)
@@ -3314,7 +3770,9 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
             if verbose:
                 print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
-        passed.sort(key=lambda x: (-x['kbps'], x['delay']))
+        # 住宅出口排在机房出口前面：Capy 一类服务拒数据中心 IP，loc=US 的机房节点再快也用不了。
+        # 同一类型内仍按吞吐→延迟排，行为与原来一致（不锁地区时 res_exit 恒为 None，排序完全不变）。
+        passed.sort(key=lambda x: (x.get('res_exit') is not True, -x['kbps'], x['delay']))
         chosen = passed[0]
         select_node(chosen['name'])
     # 最终节点全量复验（6 个端点），结果进 status / 控制台
@@ -3324,14 +3782,19 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     remember_geo(full, st)
     remember_ai_geo(full, st)
     st['pinned'] = chosen['name']
-    st['backup'] = [n['name'] for n in passed[1:4]]
+    st['backup'] = [n['name'] for n in passed[1:4]]   # passed 已按住宅优先重排，备用节点同样住宅优先
     save_state()
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:4] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
         print('已固定节点：%s（%dms%s）%s  共验证 %d 个' % (chosen['name'], chosen['delay'],
               (', %d KB/s' % chosen['kbps']) if 'kbps' in chosen else '', extra, verified))
-        if st.get('exit_geo'):
-            print('出口地区：%s' % st['exit_geo'])
+        if chosen.get('res_exit') is not None:
+            print('出口 IP 类型：%s' % ('住宅（非数据中心）' if chosen['res_exit'] else '机房/数据中心'))
+        # 2026-12-25：这里原来打 st['exit_geo']（外网组出口），AI 优选后显示「印度尼西亚 Batam」
+        # 会让人误以为 AI 组走了印尼。两组分别打，文案本身已带「AI 组出口 / 外网组出口」前缀。
+        for k in ('ai_exit_geo', 'exit_geo'):
+            if st.get(k):
+                print(st[k])
         if st.get('claude_region') in ('region', 'challenge'):
             print('注意：这个节点的 claude.ai 仍被拒/被 Cloudflare 拦（%s），订阅里没有更好的节点了。' % st['claude_region'])
     return chosen
@@ -3359,11 +3822,22 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
         alive = [n for n in nodes if n['alive'] and n['name']]
     if verbose:
         print('外网组节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
+    # 2026-12-25：地区偏好（config.global_region_prefer，默认 US/JP/SG/TW/HK）——
+    # 偏好地区的存活节点排前优先验证，其余地区排后兜底；只改顺序，不否决。
+    prefer = global_region_prefer()
+    if prefer and alive:
+        pref = [n for n in alive if any(name_in_region(n['name'], code) for code in prefer)]
+        if pref:
+            alive = pref + [n for n in alive if n not in pref]
+            if verbose:
+                print('外网组地区偏好：%s，优先验证 %d 个（其余 %d 个排后）'
+                      % ('/'.join(prefer), len(pref), len(alive) - len(pref)))
     cand = alive[:max(top, scan)]
     if not cand:
         if verbose:
             print('没有存活节点。')
         return None
+    sens_idx = [i for i in range(len(checks_g)) if i not in cidx_g]
     passed = []
     verified = 0
     for n in cand:
@@ -3371,10 +3845,17 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
             break
         verified += 1
         select_node(n['name'], GROUP_G)
-        res = verify_via_proxy(cidx_g, timeout=12, checks=checks_g, group='global')
-        ok = node_ok_for_global(res, checks_g)
+
+        def _do_verify_g():
+            # 全部目标都跑（core + IP 敏感站），敏感站通过项用于入选排序
+            r = verify_via_proxy(list(range(len(checks_g))), timeout=10, checks=checks_g, group='global', light=True)
+            return node_ok_for_global(r, checks_g), r
+        ok, res = _verify_cached('global', n['name'], _do_verify_g)
+        n['sens'] = sum(1 for i in sens_idx if res.get(checks_g[i][0], (0, 0))[0])
         line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
         line += '  '.join('%s=%s' % (checks_g[i][0].split(' ')[0], res.get(checks_g[i][0], (0, 0))[0]) for i in cidx_g)
+        if sens_idx:
+            line += '  敏感站 %d/%d' % (n['sens'], len(sens_idx))
         if verbose:
             print(line)
         if ok:
@@ -3386,6 +3867,8 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
         else:
             st.setdefault('bad_global', {})[n['name']] = int(time.time())
         save_state()
+    stats_record(global_sens_pass=sum(1 for n in passed if n.get('sens', 0) >= max(1, len(sens_idx) - 1)),
+                 global_sens_total=len(passed), global_verified=verified)
     if not passed:
         select_node(GROUP_G_AUTO, GROUP_G)
         st['global_pinned'] = ''
@@ -3401,11 +3884,16 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
             _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
             if verbose:
                 print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
-        passed.sort(key=lambda x: (-x['kbps'], x['delay']))
+        # 偏好地区优先 → IP 敏感站通过项多优先 → 吞吐 → 延迟
+        passed.sort(key=lambda x: (bool(prefer) and not any(name_in_region(x['name'], c) for c in prefer),
+                                   -x.get('sens', 0), -x['kbps'], x['delay']))
         chosen = passed[0]
     select_node(chosen['name'], GROUP_G)
     st['global_pinned'] = chosen['name']
     st['global_backup'] = [n['name'] for n in passed[1:3]]
+    # 2026-12-25：把入选节点的验证结果写进 global_verify，首页/测试页的敏感站计数才跟优选一致
+    if chosen.get('verify'):
+        st['global_verify'] = verify_public(chosen['verify'])
     save_state()
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:3] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
@@ -3414,14 +3902,47 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
     return chosen
 
 
-def restore_pin():
+def pin_alive(name):
+    """固定节点是否还在当前订阅里且内核判其存活。
+    订阅刷新后节点名会变、旧节点会被整批剔除，旧固定名就成了死指向；
+    2026-12-24 实测：09:10 订阅刷新把固定节点剔掉后，start 时无条件选回旧名，
+    内核里 PROXY/AUTO 一直指着一个不存在的节点，代理实际断链。"""
+    if not name:
+        return False
+    for n in all_nodes():
+        if n['name'] == name:
+            return bool(n['alive'])
+    return False
+
+
+def restore_pin(repair=True):
+    """恢复固定节点；先校验固定名是否仍然存活，失效就退回自动选择并清掉固定记录，
+    让调用方的 pick 环节重新优选一个（repair=False 时只退回、不指望后面重选）。
+    2026-12-24 加：此前无条件选回旧名且忽略 select_node 的返回值，订阅刷新后
+    固定节点被剔除即长期断链，界面还一直显示旧节点名。"""
     st = state()
     got = ''
-    if st.get('pinned'):
-        select_node(st['pinned'], GROUP)
-        got = st['pinned']
-    if st.get('global_pinned'):
-        select_node(st['global_pinned'], GROUP_G)
+    touched = False
+    for key, group, group_auto, label in (
+            ('pinned', GROUP, GROUP_AUTO, 'AI 组'),
+            ('global_pinned', GROUP_G, GROUP_G_AUTO, '外网组')):
+        name = st.get(key) or ''
+        if not name:
+            continue
+        r = select_node(name, group)          # 先让内核实际选一次：all_nodes 缓存可能比内核旧
+        # mihomo 对不存在的节点名返回 HTTP 200 + {'message': '...proxy not exist'}，不进 api() 的 error 分支，
+        # 所以必须同时排除 'error' 与 'message' 两个键，否则失效固定名会被误判为成功、永远不会重选。
+        if pin_alive(name) or select_ok(r):
+            if key == 'pinned':
+                got = name
+            continue
+        print('[固定节点] %s 固定节点 %r 已不在订阅里或不可用，退回 %s%s' % (
+            label, name, group_auto, '（待重选）' if repair else ''))
+        select_node(group_auto, group)
+        st[key] = ''
+        touched = True
+    if touched:
+        save_state()
     return got
 
 
@@ -3440,6 +3961,9 @@ def cmd_start(pick=True):
             if not cmd_sub_update():
                 print('订阅拉取失败：检查网络，或 sub add <url> 手动添加')
                 return False
+        if not ensure_core():
+            print('内核缺失且下载失败：检查网络后重试，或手动运行 setup')
+            return False
         ensure_geo()
         conf = build_core_config()
         if not validate_config():
@@ -3455,7 +3979,8 @@ def cmd_start(pick=True):
             return False
         print('内核已启动（pid %d）' % pid)
         time.sleep(1.0)
-        restore_pin()
+    # 2026-12-24：内核已在运行时也要核对固定节点是否还在订阅里（订阅可能刚刷新过）
+    restore_pin()
     if pick:
         if not state().get('pinned'):
             pick_best()
@@ -3533,8 +4058,11 @@ def cmd_restart():
     return cmd_start()
 
 
-def cmd_reload():
-    """重新生成配置并让运行中的内核热重载（PUT /configs?force=true）；保留当前固定节点。"""
+def cmd_reload(pick=True):
+    """重新生成配置并让运行中的内核热重载（PUT /configs?force=true）；保留当前固定节点。
+    2026-12-24：固定节点被订阅刷新删掉时，restore_pin 会清掉固定记录；pick=True 时随后
+    自动重选（AI 组走 pick_best 的 US 锁 + 真实出口复核，外网组走 pick_global），
+    不再停在 AUTO 等主人手动选。调用方都在后台 job / CLI 里，重选耗时不影响界面请求。"""
     conf = build_core_config()
     if not validate_config():
         return False
@@ -3547,21 +4075,13 @@ def cmd_reload():
         return False
     time.sleep(0.5)
     n = len((api('GET', '/rules') or {}).get('rules', []))
-    st = state()
-    if st.get('pinned'):
-        r = select_node(st['pinned'], GROUP)
-        if r is False or (isinstance(r, dict) and r.get('message')):
-            select_node(GROUP_AUTO, GROUP)
-            st['pinned'] = ''
-            print('原固定节点已不在订阅里，切回 %s' % GROUP_AUTO)
-            save_state()
-    if st.get('global_pinned'):
-        r = select_node(st['global_pinned'], GROUP_G)
-        if r is False or (isinstance(r, dict) and r.get('message')):
-            select_node(GROUP_G_AUTO, GROUP_G)
-            st['global_pinned'] = ''
-            save_state()
-            print('外网组原固定节点已不在订阅里，切回 %s' % GROUP_G_AUTO)
+    restore_pin()
+    if pick:
+        st = state()
+        if not st.get('pinned'):
+            pick_best()
+        if not state().get('global_pinned'):
+            pick_global()
     print('热重载完成：%d 条规则（内核已载入 %d 条），%d 个订阅源，当前节点 %s / 外网组 %s' % (
         len(conf['rules']), n, len(conf['proxy-providers']), current_selection()[0], current_selection(GROUP_G)[0]))
     return True
@@ -3604,7 +4124,7 @@ def cmd_select(name, group=None):
         return False
     group = group or GROUP
     r = select_node(name, group)
-    if r is False or (isinstance(r, dict) and r.get('error')):
+    if not select_ok(r):
         print('切换失败：', r)
         return False
     close_all_connections()
@@ -3714,23 +4234,66 @@ def port_owner(port):
     if hit and now - hit[0] < 5:
         return hit[1]
     ans = ''
-    pid = ''
-    for ln in _run_capture(['netstat', '-ano', '-p', 'TCP']).splitlines():
-        parts = ln.split()
-        if len(parts) >= 5 and parts[0].upper() == 'TCP' and parts[3].upper() == 'LISTENING':
-            if parts[1].endswith(':%d' % port) and (parts[1].startswith('127.0.0.1:') or parts[1].startswith('0.0.0.0:') or parts[1].startswith('[::]:')):
-                pid = parts[4]
-                break
+    # 2026-12-25 性能：先问 iphlpapi.GetExtendedTcpTable（本机实测 0.14ms，netstat+tasklist 60ms）。
+    # 拿不到再退回 netstat，行为与原来完全一致。
+    pid = _listen_pid_fast(port)
+    if not pid:
+        for ln in _run_capture(['netstat', '-ano', '-p', 'TCP']).splitlines():
+            parts = ln.split()
+            if len(parts) >= 5 and parts[0].upper() == 'TCP' and parts[3].upper() == 'LISTENING':
+                if parts[1].endswith(':%d' % port) and (parts[1].startswith('127.0.0.1:') or parts[1].startswith('0.0.0.0:') or parts[1].startswith('[::]:')):
+                    pid = parts[4]
+                    break
     if pid:
-        for ln in _run_capture(['tasklist', '/FI', 'PID eq %s' % pid, '/FO', 'CSV', '/NH']).splitlines():
-            f = [x.strip('"') for x in ln.split('","')]
-            if len(f) >= 2:
-                ans = '%s(pid %s)' % (f[0], pid)
-                break
-        if not ans:
-            ans = 'pid %s' % pid
+        pname = _proc_name(pid)
+        ans = ('%s(pid %s)' % (pname, pid)) if pname else ('pid %s' % pid)
     _PORT_OWNER_CACHE[port] = (now, ans)
     return ans
+
+
+def _proc_name(pid):
+    """PID → 进程名；查不到返回 ''。OpenProcess 一次即可，不再起 tasklist 子进程。"""
+    try:
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return ''
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            size = ctypes.c_ulong(len(buf))
+            if ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value.rsplit('\\', 1)[-1]
+            return ''
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+    except Exception:
+        return ''
+
+
+def _listen_pid_fast(port):
+    """127.0.0.1/0.0.0.0/[::]:port 的监听 PID，走 iphlpapi 一次拿全表（实测 0.14ms）。
+    失败或不支持时返回 ''，调用方退回 netstat 解析。"""
+    try:
+        iphlp = ctypes.windll.iphlpapi
+        size = ctypes.c_ulong(0)
+        iphlp.GetExtendedTcpTable(None, ctypes.byref(size), False, 2, 3, 0)   # AF_INET, TCP_TABLE_OWNER_PID_LISTENER
+        if not size.value:
+            return ''
+        buf = ctypes.create_string_buffer(size.value)
+        if iphlp.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 3, 0) != 0:
+            return ''
+        n = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ulong))[0]
+        base = ctypes.addressof(buf) + ctypes.sizeof(ctypes.c_ulong)
+        # MIB_TCPROW_OWNER_PID：dwState, dwLocalAddr, dwLocalPort, dwRemoteAddr, dwRemotePort, dwOwningPid（各 4 字节）
+        ROW = ctypes.c_ulong * 6
+        for i in range(n):
+            row = ROW.from_address(base + i * ctypes.sizeof(ROW))
+            lport = ((row[2] & 0xFF) << 8) | ((row[2] >> 8) & 0xFF)      # 端口按网络字节序存放
+            if lport == int(port):
+                return str(row[5])
+        return ''
+    except Exception:
+        return ''
 
 
 def sysproxy_info():
@@ -4073,12 +4636,21 @@ def status_invalidate():
 
 
 def _group_nows(names):
-    """一次 GET /proxies 拿全各组当前节点。原来每组各发一次 /proxies/<组>，状态轮询一次打 3 发。"""
+    """取各组当前节点（now）。
+    2026-12-25 性能实测：GET /proxies 一次拿全表 197KB、5.9ms；改成每组各打 /proxies/<组> 并发，
+    响应只 11KB + 27KB、2.4ms —— 只为拿 now 却拖 197KB 全表太亏。并发发，单组失败不影响其它组。"""
     out = {n: '' for n in names}
-    r = api('GET', '/proxies', timeout=10)
-    for name, p in (r.get('proxies') or {}).items():
-        if name in out and p.get('type') in GROUP_TYPES:
-            out[name] = p.get('now', '')
+
+    def one(name):
+        r = api('GET', '/proxies/%s' % q(name), timeout=10)
+        return name, ((r.get('now') or '') if isinstance(r, dict) else '')
+    try:
+        with ThreadPoolExecutor(max_workers=len(names) or 1) as ex:
+            for name, now in ex.map(one, names):
+                if name in out:
+                    out[name] = now
+    except Exception:
+        pass
     return out
 
 
@@ -4150,6 +4722,7 @@ def status_payload(fresh=False):
                 'fake_ip_domains': FAKE_IP_DOMAINS, 'default_nameserver': DNS_CN_DEFAULT,
                 'respect_rules': True},
         'watch_interval': int(c.get('watch_interval', 300)),
+        'stats_today': stats_today(), 'alerts': stats_alerts(),
         'watchdog_ok': st.get('watch_last_ok', 0), 'watchdog_bad': st.get('bad', {}),
         'autostart': autostart_enabled(), 'theme': c.get('theme', 'system'),
         'subs': [{'name': s['name'], 'url': s['url'], 'count': s.get('count', 0), 'cached': s.get('cached', '-'),
@@ -4160,7 +4733,7 @@ def status_payload(fresh=False):
         'update': latest_release(),
         'settings': {k: c.get(k) for k in ('test_url', 'test_timeout', 'speed_url', 'log_level', 'exclude_types', 'exclude_regions', 'watch_interval',
                                             'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size',
-                                            'close_action', 'cache_auto_clean', 'ai_region_lock')},
+                                            'close_action', 'cache_auto_clean', 'ai_region_lock', 'global_region_prefer')},
     }
     _STATUS_CACHE['t'] = time.time()
     _STATUS_CACHE['v'] = out
@@ -4304,9 +4877,13 @@ def cmd_update(apply=False):
         return False
     print('下载 %s' % url)
     data, via, _ = _fetch(url, timeout=300)
-    sha = str(j.get('sha256', '')).lower()
-    if sha and hashlib.sha256(data).hexdigest().lower() != sha:
-        print('sha256 不符，放弃更新（期望 %s，实际 %s）' % (sha[:12], hashlib.sha256(data).hexdigest()[:12]))
+    sha = str(j.get('sha256', '')).strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{64}', sha):
+        print('latest.json 缺少有效的 sha256 字段，拒绝更新')
+        return False
+    got = hashlib.sha256(data).hexdigest().lower()
+    if got != sha:
+        print('sha256 不符，放弃更新（期望 %s，实际 %s）' % (sha[:12], got[:12]))
         return False
     print('已下载 %.0f KB（%s）' % (len(data) / 1024, via))
     tmp = os.path.join(RUN, 'update')
@@ -4323,6 +4900,16 @@ def cmd_update(apply=False):
                 break
     if not os.path.exists(os.path.join(cand, 'aiproxy.py')):
         print('压缩包里没有 aiproxy.py，放弃更新')
+        return False
+    # 清单与包内版本对账：防止 latest.json 指向了旧包或错包
+    try:
+        with open(os.path.join(cand, 'aiproxy.py'), 'r', encoding='utf-8', errors='replace') as f:
+            m = re.search(r"^VERSION\s*=\s*['\"]([^'\"]+)['\"]", f.read(), re.M)
+        pkg_ver = m.group(1) if m else ''
+    except Exception:
+        pkg_ver = ''
+    if pkg_ver.lstrip('vV') != new.lstrip('vV'):
+        print('压缩包内 aiproxy.py 版本 %s 与清单版本 %s 不一致，放弃更新' % (pkg_ver or '未知', new))
         return False
     # 备份旧版
     bk = os.path.join(BACKUP_DIR, 'aiproxy-%s-%s' % (VERSION, time.strftime('%Y%m%d-%H%M%S')))
@@ -4371,39 +4958,108 @@ def cmd_update(apply=False):
     return True
 
 
+def release_notes(ver):
+    """从 CHANGELOG.md 取当前版本的发布说明（## <ver> 小节，多行合并为一段）；取不到返回空串。"""
+    try:
+        with open(os.path.join(ROOT, 'CHANGELOG.md'), 'r', encoding='utf-8') as f:
+            text = f.read()
+    except Exception:
+        return ''
+    m = re.search(r'^##\s+\[?v?%s\]?(?=\s|$)[^\n]*\n(.*?)(?=^##\s|\Z)' % re.escape(str(ver)), text, re.M | re.S)
+    if not m:
+        return ''
+    return ' '.join(ln.strip() for ln in m.group(1).strip().splitlines() if ln.strip())
+
+
 def cmd_pack():
-    """打包发行件 dist\aiproxy-<ver>-win-x64.zip（程序本体，不含 bin/ runtime/ run/ 配置）+ latest.json，上传到仓库 aiproxy/ 目录即可供自更新。"""
+    """打包发行件 dist\aiproxy-<ver>-win-x64.zip（自包含：程序 + runtime 运行时 + bin 内核 + 规则/页面/工具，不含 run/ 配置与日志）+ latest.json，上传到仓库根目录即可供下载与自更新。"""
     dist = os.path.join(ROOT, 'dist')
     os.makedirs(dist, exist_ok=True)
     name = 'aiproxy-%s-win-x64.zip' % VERSION
     zp = os.path.join(dist, name)
-    files = [f for f in UPDATE_FILES if os.path.exists(os.path.join(ROOT, f))]
-    dirs = [d for d in UPDATE_DIRS + ('rules',) if os.path.exists(os.path.join(ROOT, d))]
+    files = [f for f in UPDATE_FILES + ('tw_nodes.yaml', 'aiproxy.ico') if os.path.exists(os.path.join(ROOT, f))]
+    dirs = [d for d in ('rules', 'web', 'tools', 'runtime', 'bin') if os.path.exists(os.path.join(ROOT, d))]
     with zipfile.ZipFile(zp, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in files:
             z.write(os.path.join(ROOT, f), 'aiproxy/' + f)
         for d in dirs:
             for base, ds, fs in os.walk(os.path.join(ROOT, d)):
-                # 跳过 WebView2 用户数据目录与 Python 缓存：前者是运行期缓存（几十 MB，且含本机状态），
-                # 后者是编译产物，都不该进发行包
+                # 跳过 WebView2 用户数据目录、Python 缓存与本地备份：运行期缓存含本机状态，备份文件不该进发行包
                 ds[:] = [x for x in ds if not x.endswith('.WebView2') and x != '__pycache__']
                 for f in fs:
-                    if f.endswith('.pyc'):
+                    if f.endswith('.pyc') or '.bak' in f or '.old-' in f:
                         continue
                     p = os.path.join(base, f)
                     z.write(p, 'aiproxy/' + os.path.relpath(p, ROOT).replace('\\', '/'))
     data = open(zp, 'rb').read()
+    pkgp = os.path.join(ROOT, 'package.json')
+    pkg = load_json(pkgp, {})
+    if isinstance(pkg, dict) and pkg.get('version') != VERSION:
+        pkg['version'] = VERSION
+        save_json(pkgp, pkg)
     info = {
         'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'notes': 'V1.1.4：去掉 Google/Gemini 专项优化——不再建 AI-Google 地区专组、不再单独判定 Gemini 出口地区，Google/Gemini 网页统一走 AI 组（只保证网页能打开）；订阅源跨源重复节点自动去重（同名同参数只留一份），Linux 无 PyYAML 环境下也能去重。V1.1.3：程序更新成功后自动刷新一次订阅并热重载（新版改过源列表时不用再手动点），更新判定改为版本比较，本地比仓库新时不再把降级当更新；发行包排除 WebView2 运行缓存与 __pycache__（1.1.2 包体 515KB → 本包不再虚胖）。V1.1.2：修复「控制台自己关了」——窗口守护改按宿主进程存活判断、收尾不再树杀自己；改动类接口写 [api] 访问日志。V1.1.1：订阅源扩到 6 个，订阅下载走 CDN 快路径。V1.1：控制台本体化（内置 WebView2 宿主）、单实例复用窗口、窗口几何记忆、关窗只退界面内核继续、fake-ip 白名单。',
+        'notes': release_notes(VERSION),
     }
+    if not info['notes']:
+        print('提示：CHANGELOG.md 里没有 %s 的条目，latest.json 的 notes 为空' % VERSION)
     lj = os.path.join(dist, 'latest.json')
     with open(lj, 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
     print('已打包：%s（%d 字节，sha256 %s）' % (zp, len(data), info['sha256'][:16]))
     print('发布件：%s  → 上传到仓库根目录 %s' % (lj, REPO_PROG))
     return True
+
+
+def cmd_release(push=True):
+    """一键发版：打包自包含 zip + latest.json，并把程序/说明/发行件同步提交到 GitHub 仓库 main。
+    用法：python aiproxy.py release [--no-push]"""
+    if not release_notes(VERSION):
+        print('CHANGELOG.md 缺少 %s 的条目，先补再发版' % VERSION)
+        return False
+    if not cmd_pack():
+        return False
+    dist = os.path.join(ROOT, 'dist')
+    if not push:
+        print('已打包（未推送）：%s' % dist)
+        return True
+    work = os.path.join(RUN, 'release-repo')
+    try:
+        if os.path.isdir(os.path.join(work, '.git')):
+            subprocess.run(['git', '-C', work, 'fetch', 'origin', 'main'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
+            subprocess.run(['git', '-C', work, 'reset', '--hard', 'origin/main'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        else:
+            # 部分克隆 + 稀疏检出：不下载历史发行包（几十 MB），只取小文件，秒级完成
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(os.path.dirname(work), exist_ok=True)
+            subprocess.run(['git', 'clone', '-q', '--filter=blob:none', '--no-checkout', REPO + '.git', work], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
+            subprocess.run(['git', '-C', work, 'sparse-checkout', 'init', '--cone'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            subprocess.run(['git', '-C', work, 'sparse-checkout', 'set', '--no-cone', '/*', '!/aiproxy-*.zip'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            subprocess.run(['git', '-C', work, 'checkout', '-q', 'main'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+        subprocess.run(['git', '-C', work, 'config', 'user.name', 'NJjojoj'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', work, 'config', 'user.email', '161673075+NJjojoj@users.noreply.github.com'], check=True, capture_output=True)
+        for f in ('aiproxy.py', 'README.md', 'CHANGELOG.md', 'package.json'):
+            src = os.path.join(ROOT, f)
+            if os.path.exists(src):
+                shutil.copy2(src, os.path.join(work, f))
+        shutil.copy2(os.path.join(dist, 'latest.json'), os.path.join(work, 'latest.json'))
+        shutil.copy2(os.path.join(dist, 'aiproxy-%s-win-x64.zip' % VERSION), os.path.join(work, 'aiproxy-%s-win-x64.zip' % VERSION))
+        st = subprocess.run(['git', '-C', work, 'status', '--porcelain'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if not (st.stdout or '').strip():
+            print('仓库已是最新，无需提交')
+            return True
+        subprocess.run(['git', '-C', work, 'add', '-A', '--sparse'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace')
+        p = subprocess.run(['git', '-C', work, 'push', 'origin', 'main'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+        if p.returncode != 0:
+            print('推送失败：%s' % ((p.stderr or p.stdout or '')[-400:]))
+            return False
+        print('已推送 %s 到 %s main' % (VERSION, REPO))
+        return True
+    except Exception as e:
+        print('发版失败：%s' % e)
+        return False
 
 
 def env_payload():
@@ -4879,7 +5535,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 name = b.get('name', '')
                 group = b.get('group') or GROUP
                 r = select_node(name, group)
-                if r.get('error'):
+                if not select_ok(r):
                     self._json({'ok': False, 'error': r})
                 else:
                     # 对标 Clash Verge auto_close_connection：切节点即断旧连接，
@@ -5800,13 +6456,89 @@ def restart_console(delay=2):
     os._exit(0)
 
 
+def _failover_to_backup(group='ai', verbose=True):
+    """C2 备用池秒切：主节点连续失败时，先逐个试优选时验证过的备用节点（同组同地区），
+    切过去复验通过就直接固定，不再跑 1.5–2 分钟的整轮优选。
+    备用也失败才返回 False，让调用方走 pick_best / pick_global 全量重选。
+    2026-12-25 加：此前 st['backup'] / st['global_backup'] 只存不用，主节点一挂永远整轮重选。"""
+    st = state()
+    grp = GROUP if group == 'ai' else GROUP_G
+    key_backup = 'backup' if group == 'ai' else 'global_backup'
+    key_pinned = 'pinned' if group == 'ai' else 'global_pinned'
+    key_bad = 'bad' if group == 'ai' else 'bad_global'
+    backups = [b for b in (st.get(key_backup) or []) if b]
+    if not backups:
+        return False
+    try:
+        r = api('GET', '/proxies/%s' % q(grp), timeout=10)
+        allm = r.get('all') if isinstance(r, dict) else None
+    except Exception:
+        return False
+    if not isinstance(allm, list):
+        return False
+    checks = verify_targets(group)
+    cidx = core_indices(group, checks)
+    lock = ai_lock_code() if group == 'ai' else ''
+    # 备用只留还在组里的（订阅刷新后可能整批换名）；组里已消失的直接从备用表剔除
+    usable = [b for b in backups if b in allm and b not in st.get(key_bad, {})]
+    dropped = [b for b in backups if b not in allm]
+    if dropped:
+        st[key_backup] = usable
+        save_state()
+        if verbose:
+            print('[备用切换] 剔除已不在组里的备用：%s' % '、'.join(dropped))
+    if not usable:
+        return False
+    for name in usable:
+        if not select_ok(select_node(name, None if group == 'ai' else GROUP_G)):
+            st.setdefault(key_bad, {})[name] = int(time.time())
+            save_state()
+            continue
+
+        def _do_verify_b():
+            r2 = verify_via_proxy(cidx, timeout=12, checks=checks,
+                                  group='ai' if group == 'ai' else 'global')
+            ok2 = node_ok_for_ai(r2, checks) if group == 'ai' else node_ok_for_global(r2, checks)
+            # AI 组地区锁复核：备用节点优选时虽然按地区筛过，出口仍可能漂移，切之前按真实出口再卡一次
+            if ok2 and group == 'ai' and lock and lock_mismatch(r2.get('_ai_geo_info') or {}, lock):
+                ok2 = False
+            return ok2, r2
+        ok, res = _verify_cached(group, name, _do_verify_b)
+        if ok:
+            st[key_pinned] = name
+            st[key_backup] = [b for b in usable if b != name and b not in st.get(key_bad, {})]
+            merged = dict(st.get('last_verify') or {})
+            merged.update(verify_public(res))
+            st['last_verify'] = merged
+            st['claude_region'] = res.get('_claude', '')
+            remember_geo(res, st)
+            if group == 'ai':
+                remember_ai_geo(res, st)
+            save_state()
+            if verbose:
+                print('[备用切换] %s 主节点失败，已切到备用节点 %s（剩余备用：%s），跳过整轮优选。'
+                      % ('AI 组' if group == 'ai' else '外网组', name,
+                         '、'.join(st[key_backup]) if st[key_backup] else '无'))
+            return True
+        st.setdefault(key_bad, {})[name] = int(time.time())
+        save_state()
+        if verbose:
+            print('[备用切换] 备用节点 %s 复验不过，拉黑试下一个' % name)
+    st[key_backup] = []
+    save_state()
+    if verbose:
+        print('[备用切换] 备用节点全部失败，转整轮优选。')
+    return False
+
+
 def watchdog(interval=None, verbose=True):
-    """后台看门狗：每 interval 秒对当前固定节点做一次端点验证，连续失败就重新优选；外网组隔轮验一次。"""
+    """后台看门狗：每 interval 秒对当前固定节点做一次端点验证，连续失败就重新优选；外网组隔轮验一次。
+    2026-12-24 修两点：一是原先 AI 轻探测成功就 continue，外网组隔轮验证永远轮不到（watch_global_ok 长期停更）；
+    二是订阅刷新把固定节点删掉后要等探测失败两次才重选；现在每轮先核对固定节点是否还在组内，失效立即重选。"""
     interval = interval or int(cfg().get('watch_interval', 300))
     fails = 0
     gfails = 0
     rounds = 0
-    gres = None
     while True:
         time.sleep(interval)
         try:
@@ -5814,66 +6546,158 @@ def watchdog(interval=None, verbose=True):
             if not is_running() or BUSY['op']:
                 continue
             rounds += 1
-            checks_ai = verify_targets('ai')
-            cidx_ai = core_indices('ai', checks_ai)
-            # 轻探测：打 core 里的 204 类端点（毫秒级），节点活着就不惊动；全套验证只在疑似故障时跑
-            # （2026-12-15 主人定：面板验证不要一直跑，免得每 5 分钟都去敲各个 AI 站点的门）
-            qi = next((i for i, t in enumerate(checks_ai) if '204' in t[1] or 'gstatic' in t[1]), 0)
-            quick = verify_via_proxy([qi], timeout=12, checks=checks_ai)
+
+            # 0. 固定节点成员核对：订阅刷新/热重载后旧固定名可能已不在组里（select_node 指向不存在的节点，
+            #    探测结果不能代表真实链路）→ 当轮直接重选，不等连续失败两次。
+            repin_ai = False
+            repin_g = False
+            st0 = state()
+            pg = st0.get('pinned') or ''
+            gg = st0.get('global_pinned') or ''
+            if pg:
+                r = api('GET', '/proxies/%s' % q(GROUP), timeout=10)
+                allm = r.get('all') if isinstance(r, dict) else None
+                if isinstance(allm, list) and pg not in allm:
+                    repin_ai = True
+                    if verbose:
+                        print('[看门狗] %s AI 固定节点 %r 已不在 %s 组成员里（订阅已变），立即重选'
+                              % (time.strftime('%H:%M:%S'), pg, GROUP))
+                else:
+                    # 固定节点对账：state 里的 pinned 与内核实际选中（now）不一致时以内核为准。
+                    # 2026-12-25 实测：手工改 state 的 pinned 后内核仍停在旧节点，面板显示 pinned、
+                    # 实际流量走 now，两边长期背离，看门狗却拿 pinned 的名字报「出口不符」。
+                    kp = (r.get('now') if isinstance(r, dict) else '') or ''
+                    if kp and kp != pg and isinstance(allm, list) and kp in allm:
+                        st0['pinned'] = kp
+                        save_state()
+                        if verbose:
+                            print('[看门狗] %s 固定节点记录 %r 与内核实际 %r 不一致，按内核回写'
+                                  % (time.strftime('%H:%M:%S'), pg, kp))
+                        pg = kp
+            if gg:
+                r = api('GET', '/proxies/%s' % q(GROUP_G), timeout=10)
+                allm = r.get('all') if isinstance(r, dict) else None
+                if isinstance(allm, list) and gg not in allm:
+                    repin_g = True
+                    if verbose:
+                        print('[看门狗] %s 外网组固定节点 %r 已不在 %s 组成员里（订阅已变），立即重选'
+                              % (time.strftime('%H:%M:%S'), gg, GROUP_G))
+                else:
+                    # 外网组同样对账：state 的 global_pinned 与内核实际选中不一致时以内核为准
+                    kp = (r.get('now') if isinstance(r, dict) else '') or ''
+                    if kp and kp != gg and isinstance(allm, list) and kp in allm:
+                        st0['global_pinned'] = kp
+                        save_state()
+                        if verbose:
+                            print('[看门狗] %s 外网组固定节点记录 %r 与内核实际 %r 不一致，按内核回写'
+                                  % (time.strftime('%H:%M:%S'), gg, kp))
+                        gg = kp
+
+            # ---- AI 组 ----
+            ai_ok = False
             cnote = ''
-            if quick.get(checks_ai[qi][0], (0, 0))[0]:
-                # 轻探测只证明「通网」；地区被拒 / 被 Cloudflare 拦的节点 204 也照样过，所以每轮再补一次 claude.ai 探测
-                cr = ''
-                if any('claude.ai' in t[1] for t in checks_ai):
-                    cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
-                if cr not in ('region', 'challenge'):
-                    fails = 0
-                    st = state()
-                    st['claude_region'] = cr
-                    st['watch_last_ok'] = int(time.time())
-                    remember_ai_geo(quick, st)
-                    save_state()
-                    continue
-            res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
-            if node_ok_for_ai(res, checks_ai):
-                fails = 0
-                st = state()
-                merged = dict(st.get('last_verify') or {})   # 这里只测了 core 子集：合并进旧结果，别冲掉非判定项
-                merged.update(verify_public(res))
-                st['last_verify'] = merged
-                st['claude_region'] = res.get('_claude', '')
-                remember_geo(res, st)
-                remember_ai_geo(res, st)
-                st['watch_last_ok'] = int(time.time())
-                save_state()
-                continue
-            fails += 1
-            cnote = res.get('_claude_note') or cnote
-            if verbose:
-                print('[看门狗] %s 当前节点验证失败（第 %d 次）：%s%s%s' % (time.strftime('%H:%M:%S'), fails,
-                      '  '.join('%s=%s' % (checks_ai[i][0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai),
-                      '',
-                      ('  ← Claude ' + cnote) if res.get('_claude') in ('region', 'challenge') or cnote else ''))
-            if fails >= 2:
-                if not _busy('watchdog'):
-                    continue
+            exit_bad = False
+            if not repin_ai:
+                checks_ai = verify_targets('ai')
+                cidx_ai = core_indices('ai', checks_ai)
+                # 轻探测：打 core 里的 204 类端点（毫秒级），节点活着就不惊动；全套验证只在疑似故障时跑
+                # （2026-12-15 主人定：面板验证不要一直跑，免得每 5 分钟都去敲各个 AI 站点的门）
+                qi = next((i for i, t in enumerate(checks_ai) if '204' in t[1] or 'gstatic' in t[1]), 0)
+                quick = verify_via_proxy([qi], timeout=12, checks=checks_ai)
+                # 轻探测只证明「通网」，不证明出口国别。地区锁开启时每轮再用 chatgpt.com trace
+                # 复核一次当前固定节点的真实出口：2026-12-25 实测节点名写 US、出口却是 SG 时，
+                # 204 与 claude.ai 都照过，节点被判健康、永远不会被换掉，AI 站点地区限制持续报错。
+                # verify_via_proxy 打 204 的同时已带回 _ai_geo_info，这里只是多读一次结果，不额外发请求。
+                lock_code = ai_lock_code()
+                if lock_code:
+                    qgi = quick.get('_ai_geo_info') or {}
+                    if lock_mismatch(qgi, lock_code):
+                        exit_bad = True
+                        if verbose:
+                            print('[看门狗] %s 固定节点 %r 真实出口 %s，与地区锁 %s 不符，立即重选' % (
+                                time.strftime('%H:%M:%S'), st0.get('pinned') or '', exit_country(qgi), lock_code))
+                if quick.get(checks_ai[qi][0], (0, 0))[0]:
+                    # 轻探测只证明「通网」；地区被拒 / 被 Cloudflare 拦的节点 204 也照样过，所以每轮再补一次 claude.ai 探测
+                    cr = ''
+                    if any('claude.ai' in t[1] for t in checks_ai):
+                        cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
+                    if cr not in ('region', 'challenge') and not exit_bad:
+                        fails = 0
+                        st = state()
+                        st['claude_region'] = cr
+                        st['watch_last_ok'] = int(time.time())
+                        remember_ai_geo(quick, st)
+                        save_state()
+                        ai_ok = True
+                if not ai_ok and not exit_bad:
+                    res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
+                    if node_ok_for_ai(res, checks_ai):
+                        fails = 0
+                        st = state()
+                        # 这里只测了 core 子集：合并进旧结果，别冲掉非判定项
+                        merged = dict(st.get('last_verify') or {})
+                        merged.update(verify_public(res))
+                        st['last_verify'] = merged
+                        st['claude_region'] = res.get('_claude', '')
+                        remember_geo(res, st)
+                        remember_ai_geo(res, st)
+                        st['watch_last_ok'] = int(time.time())
+                        save_state()
+                        ai_ok = True
+                    else:
+                        fails += 1
+                        cnote = res.get('_claude_note') or cnote
+                        if verbose:
+                            print('[看门狗] %s 当前节点验证失败（第 %d 次）：%s%s%s' % (
+                                time.strftime('%H:%M:%S'), fails,
+                                '  '.join('%s=%s' % (checks_ai[i][0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai),
+                                ('  ← Claude ' + cnote) if cnote else '',
+                                '  （连续两次将自动重选）' if fails >= 2 else ''))
+            if (repin_ai or exit_bad or fails >= 2) and _busy('watchdog'):
                 try:
                     st = state()
                     pinned = st.get('pinned') or ''
-                    if pinned:
+                    if repin_ai:
+                        st['pinned'] = ''
+                    elif pinned:
+                        # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
                         st['bad'][pinned] = int(time.time())
-                    print('[看门狗] 重新优选节点…')
-                    pick_best(verbose=verbose)
-                    fails = 0
+                    save_state()
+                    # C2 备用池秒切：备用里还有验证过的节点就先切备用（秒级），全灭才整轮优选
+                    if _failover_to_backup('ai', verbose=verbose):
+                        fails = 0
+                    else:
+                        print('[看门狗] 备用节点不可用，重新优选节点…')
+                        pick_best(verbose=verbose)
+                        fails = 0
                 finally:
                     _free()
-            if rounds % 2 == 0 and not BUSY['op']:
+
+            # ---- 外网组：隔轮验证；固定名失效当轮立即重选 ----
+            if repin_g and _busy('watchdog'):
+                try:
+                    st = state()
+                    st['global_pinned'] = ''
+                    save_state()
+                    print('[看门狗] 重新优选外网组节点…')
+                    pick_global(verbose=verbose)
+                    gfails = 0
+                finally:
+                    _free()
+            elif rounds % 2 == 0 and not BUSY['op']:
                 tv_g = verify_targets('global')
                 gres = verify_via_proxy(core_indices('global', tv_g), timeout=12, checks=tv_g, group='global')
+                st = state()
+                gv = dict(st.get('global_verify') or {})
+                gv.update({k: list(v) for k, v in gres.items()})   # 只测了 core 子集：合并，别冲掉非判定项
+                st['global_verify'] = gv
                 if node_ok_for_global(gres, tv_g):
                     gfails = 0
+                    st['watch_global_ok'] = int(time.time())
+                    save_state()
                 else:
                     gfails += 1
+                    save_state()
                     if verbose:
                         print('[看门狗] 外网组当前节点验证失败（第 %d 次）：%s' % (gfails,
                               '  '.join('%s=%s' % (tv_g[i][0], gres.get(tv_g[i][0], (0, 0))[0]) for i in core_indices('global', tv_g))))
@@ -5882,20 +6706,16 @@ def watchdog(interval=None, verbose=True):
                             st = state()
                             if st.get('global_pinned'):
                                 st.setdefault('bad_global', {})[st['global_pinned']] = int(time.time())
-                            print('[看门狗] 重新优选外网组节点…')
-                            pick_global(verbose=verbose)
-                            gfails = 0
-                            gv = dict(st.get('global_verify') or {}); gv.update({k: list(v) for k, v in gres.items()})
-                            st['global_verify'] = gv
                             save_state()
+                            # C2 备用池秒切：外网组同样先试备用，全灭才整轮重选
+                            if _failover_to_backup('global', verbose=verbose):
+                                gfails = 0
+                            else:
+                                print('[看门狗] 外网组备用节点不可用，重新优选外网组节点…')
+                                pick_global(verbose=verbose)
+                                gfails = 0
                         finally:
                             _free()
-            st = state()
-            if gres:
-                gv = dict(st.get('global_verify') or {}); gv.update({k: list(v) for k, v in gres.items()})
-                st['global_verify'] = gv          # 只测了 core 子集：合并，别冲掉非判定项
-                st['watch_global_ok'] = int(time.time())
-                save_state()
         except Exception as e:
             if verbose:
                 print('[看门狗] 异常：', e)
@@ -6471,6 +7291,8 @@ def main(argv):
             return 0 if cmd_update(apply='--apply' in args) else 1
         if cmd == 'pack':
             return 0 if cmd_pack() else 1
+        if cmd == 'release':
+            return 0 if cmd_release(push='--no-push' not in args) else 1
         if cmd == 'restart-console':
             restart_console(); return 0
         if cmd == 'env':
