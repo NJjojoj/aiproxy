@@ -3760,6 +3760,9 @@ def cmd_start(pick=True):
             if not cmd_sub_update():
                 print('订阅拉取失败：检查网络，或 sub add <url> 手动添加')
                 return False
+        if not ensure_core():
+            print('内核缺失且下载失败：检查网络后重试，或手动运行 setup')
+            return False
         ensure_geo()
         conf = build_core_config()
         if not validate_config():
@@ -4767,23 +4770,22 @@ def release_notes(ver):
 
 
 def cmd_pack():
-    """打包发行件 dist\aiproxy-<ver>-win-x64.zip（程序本体，不含 bin/ runtime/ run/ 配置）+ latest.json，上传到仓库 aiproxy/ 目录即可供自更新。"""
+    """打包发行件 dist\aiproxy-<ver>-win-x64.zip（自包含：程序 + runtime 运行时 + bin 内核 + 规则/页面/工具，不含 run/ 配置与日志）+ latest.json，上传到仓库根目录即可供下载与自更新。"""
     dist = os.path.join(ROOT, 'dist')
     os.makedirs(dist, exist_ok=True)
     name = 'aiproxy-%s-win-x64.zip' % VERSION
     zp = os.path.join(dist, name)
-    files = [f for f in UPDATE_FILES if os.path.exists(os.path.join(ROOT, f))]
-    dirs = [d for d in UPDATE_DIRS + ('rules',) if os.path.exists(os.path.join(ROOT, d))]
+    files = [f for f in UPDATE_FILES + ('tw_nodes.yaml', 'aiproxy.ico') if os.path.exists(os.path.join(ROOT, f))]
+    dirs = [d for d in ('rules', 'web', 'tools', 'runtime', 'bin') if os.path.exists(os.path.join(ROOT, d))]
     with zipfile.ZipFile(zp, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in files:
             z.write(os.path.join(ROOT, f), 'aiproxy/' + f)
         for d in dirs:
             for base, ds, fs in os.walk(os.path.join(ROOT, d)):
-                # 跳过 WebView2 用户数据目录与 Python 缓存：前者是运行期缓存（几十 MB，且含本机状态），
-                # 后者是编译产物，都不该进发行包
+                # 跳过 WebView2 用户数据目录、Python 缓存与本地备份：运行期缓存含本机状态，备份文件不该进发行包
                 ds[:] = [x for x in ds if not x.endswith('.WebView2') and x != '__pycache__']
                 for f in fs:
-                    if f.endswith('.pyc'):
+                    if f.endswith('.pyc') or '.bak' in f or '.old-' in f:
                         continue
                     p = os.path.join(base, f)
                     z.write(p, 'aiproxy/' + os.path.relpath(p, ROOT).replace('\\', '/'))

@@ -41,13 +41,13 @@
 
 ## 前置要求
 
-- Windows 10 / 11。
-- Python 3.9+（发布包已内置运行时；源码运行由启动器自动查找：`AIPROXY_PYTHON` 环境变量 → `py -3` → `python`）。
-- 内核 `mihomo` v1.19.35：发布包已附带；源码运行可用 `setup` 子命令下载并校验。
+- Windows 10 / 11（x64）。
+- 发布包已内置 Python 运行时（`runtime\`）与 mihomo 内核（`bin\mihomo.exe`），**无需另装 Python**，解压即用。
+- 源码运行：需要本机 Python 3.9+（启动器按 `AIPROXY_PYTHON` 环境变量 → `py -3` → `python` 查找），并先运行 `python aiproxy.py setup` 下载内核（约 22 MB，GitHub / 镜像自动回退）。
 
 ## 快速开始
 
-1. 下载发布包 `aiproxy-1.1.9-win-x64.zip`，解压到任意目录。
+1. 在仓库页面点 `aiproxy-1.1.9-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
