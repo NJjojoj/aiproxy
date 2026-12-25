@@ -223,6 +223,25 @@ class StreakGateTest(unittest.TestCase):
         self.assertEqual(ap.state()['pinned'], '')
         self.assertIn('us1', ap.state()['bad'])
 
+    def test_light_verify_keeps_us_lock(self):
+        self._seed()
+        st = ap.state()
+        ap._streak_update(st, 'alive_streak', ['US - node1', 'US - node2'])
+        ap._streak_update(st, 'alive_streak', ['US - node1', 'US - node2'])
+        self._patch('ai_lock_code', lambda: 'US')
+        self._patch('lock_mismatch', self._orig['lock_mismatch'])
+        self._patch('node_ok_for_ai', self._orig['node_ok_for_ai'])
+        self.delays[None] = [_node('US - node1', 80), _node('US - node2', 90)]
+        self.verify_results = {
+            'US - node1': {'t1': (200, 50), '_ai_geo_info': {'countryCode': 'DE', 'cf_loc': 'DE'}},
+            'US - node2': {'t1': (200, 50), '_ai_geo_info': {'countryCode': 'US', 'cf_loc': 'US'}},
+        }
+        self.selects = []
+        chosen = ap.pick_best(top=6, verbose=False, by_speed=False, want=1, scan=30)
+        self.assertEqual(chosen['name'], 'US - node2')   # 名写 US、出口 DE 的节点被地区锁否决
+        self.assertIn('US - node1', ap.state()['bad'])
+        self.assertEqual(ap.state()['pinned'], 'US - node2')
+
     def test_sens_ok_rejects_blocked_responses(self):
         for code in (200, 204, 301, 302):
             self.assertTrue(ap.sens_ok(code), code)

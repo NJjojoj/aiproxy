@@ -3755,6 +3755,11 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
                         break
             return node_ok_for_ai(r, checks_ai), r
         ok, res = _verify_cached('ai', n['name'], _do_verify)
+        if ok and '_claude' not in res and any('claude.ai' in t[1] for t in checks_ai):
+            # 兼容旧缓存（light 路径早期版本未探 claude）：重验一次，地区被拒仍否决
+            ok, res = _do_verify()
+            _VERIFY_CACHE[('ai', n['name'])] = (time.time(), ok, res)
+            _verify_cache_flush()
         gi = res.get('_ai_geo_info') or {}
         exit_cc, exit_loc = exit_codes(gi)
         exit_res = exit_residential(gi)
