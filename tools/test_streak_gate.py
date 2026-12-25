@@ -34,7 +34,8 @@ class StreakGateTest(unittest.TestCase):
         self.tmpdir = _mk_tmp()
         self._orig = {}
         for k, v in (('STATE_PATH', os.path.join(self.tmpdir, 'state.json')),
-                     ('VERIFY_CACHE_PATH', os.path.join(self.tmpdir, 'verify_cache.json'))):
+                     ('VERIFY_CACHE_PATH', os.path.join(self.tmpdir, 'verify_cache.json')),
+                     ('STATS_PATH', os.path.join(self.tmpdir, 'stats.json'))):
             self._orig[k] = getattr(ap, k)
             setattr(ap, k, v)
         ap._state = None
@@ -76,7 +77,7 @@ class StreakGateTest(unittest.TestCase):
         self.selects.append((name, group))
         self.cur = name
 
-    def _fake_verify(self, indices=None, timeout=12, checks=None, group='ai'):
+    def _fake_verify(self, indices=None, timeout=12, checks=None, group='ai', light=False):
         # 仿生产形态：值是 (状态码, 毫秒) 元组，不含 '_ok'（pick_best 会把 res 原样存进 n['verify']）
         return dict(self.verify_results.get(self.cur, {'t1': (200, 50)}))
 
@@ -201,6 +202,77 @@ class StreakGateTest(unittest.TestCase):
         self.assertNotIn('gflaky', names)
         # pick_global 内部又记了一轮（测速里 gflaky 重新出现 → 断连击清零后从 1 重新起算）
         self.assertEqual(ap.state()['alive_streak_global'], {'ggood': 4, 'gflaky': 1})
+
+    # ---------- 1.1.14 合并审查修复回归 ----------
+
+    def test_light_verify_keeps_claude_region_veto(self):
+        self._seed()
+        st = ap.state()
+        ap._streak_update(st, 'alive_streak', ['us1'])
+        ap._streak_update(st, 'alive_streak', ['us1'])
+        self._patch('verify_targets', lambda group='ai': [('t1', 'http://t1', True), ('Claude', 'https://claude.ai/', False)])
+        self._patch('core_indices', lambda group, checks=None: [0])
+        self._patch('node_ok_for_ai', self._orig['node_ok_for_ai'])
+        self._patch('opener_proxy', lambda: None)
+        self._patch('anthropic_probe', lambda opener, timeout=10: ('region', 'claude.ai 403 地区不可用', 403, 100))
+        self.delays[None] = [_node('us1', 80)]
+        self.verify_results = {'us1': {'t1': (200, 50)}}
+        self.selects = []
+        chosen = ap.pick_best(top=6, verbose=False, by_speed=False, want=1, scan=30)
+        self.assertIsNone(chosen)                       # 轻验证通过 core，但 Claude 地区被拒 → 否决
+        self.assertEqual(ap.state()['pinned'], '')
+        self.assertIn('us1', ap.state()['bad'])
+
+    def test_light_verify_keeps_us_lock(self):
+        self._seed()
+        st = ap.state()
+        ap._streak_update(st, 'alive_streak', ['US - node1', 'US - node2'])
+        ap._streak_update(st, 'alive_streak', ['US - node1', 'US - node2'])
+        self._patch('ai_lock_code', lambda: 'US')
+        self._patch('lock_mismatch', self._orig['lock_mismatch'])
+        self._patch('node_ok_for_ai', self._orig['node_ok_for_ai'])
+        self.delays[None] = [_node('US - node1', 80), _node('US - node2', 90)]
+        self.verify_results = {
+            'US - node1': {'t1': (200, 50), '_ai_geo_info': {'countryCode': 'DE', 'cf_loc': 'DE'}},
+            'US - node2': {'t1': (200, 50), '_ai_geo_info': {'countryCode': 'US', 'cf_loc': 'US'}},
+        }
+        self.selects = []
+        chosen = ap.pick_best(top=6, verbose=False, by_speed=False, want=1, scan=30)
+        self.assertEqual(chosen['name'], 'US - node2')   # 名写 US、出口 DE 的节点被地区锁否决
+        self.assertIn('US - node1', ap.state()['bad'])
+        self.assertEqual(ap.state()['pinned'], 'US - node2')
+
+    def test_sens_ok_rejects_blocked_responses(self):
+        for code in (200, 204, 301, 302):
+            self.assertTrue(ap.sens_ok(code), code)
+        for code in (0, 403, 429, 500, 503):
+            self.assertFalse(ap.sens_ok(code), code)
+
+    def test_pick_global_sens_counts_only_acceptable_responses(self):
+        self._seed()
+        st = ap.state()
+        ap._streak_update(st, 'alive_streak_global', ['g1'])
+        ap._streak_update(st, 'alive_streak_global', ['g1'])
+        self._patch('verify_targets', lambda group='ai': [('t1', 'http://t1', True), ('Reddit', 'https://www.reddit.com/', False)])
+        self._patch('core_indices', lambda group, checks=None: [0])
+        self.delays[ap.GROUP_G_AUTO] = [_node('g1', 80)]
+        self.verify_results = {'g1': {'t1': (200, 50), 'Reddit': (403, 80)}}
+        self.selects = []
+        chosen = ap.pick_global(top=8, verbose=False, by_speed=False, want=1, scan=12)
+        self.assertEqual(chosen['name'], 'g1')
+        self.assertEqual(chosen['sens'], 0)             # 403 拒绝响应不算通过
+        with open(ap.STATS_PATH, 'r', encoding='utf-8') as f:
+            import json
+            day = json.load(f)[time.strftime('%Y-%m-%d')]
+        self.assertEqual(day.get('global_sens_pass'), 0)
+
+    def test_stats_alerts_zero_us_when_scan_recorded(self):
+        ap.save_json(ap.STATS_PATH, {time.strftime('%Y-%m-%d'): {'alive_by_region': {}, 'alive_total': 5}})
+        alerts = ap.stats_alerts()
+        self.assertTrue(any('US 存活节点仅 0 个' in a for a in alerts), alerts)
+        ap.save_json(ap.STATS_PATH, {time.strftime('%Y-%m-%d'): {'alive_total': 5}})
+        alerts = ap.stats_alerts()
+        self.assertFalse(any('US 存活节点' in a for a in alerts), alerts)
 
 
 if __name__ == '__main__':

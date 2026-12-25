@@ -1,9 +1,9 @@
-# aiproxy · 私人专用 AI 专用分流代理（V1.1.13）
+# aiproxy · 私人专用 AI 专用分流代理（V1.1.14）
 
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.1.13-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.14-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -32,6 +32,7 @@
 - **真实端点优选**：延迟测速 → Gemini / OpenAI / Anthropic / GitHub 等真实端点复验 → 吞吐测试，固定最快且真能用的节点；不只看延迟。
 - **看门狗自愈**：常驻看门狗按间隔复验当前节点，连续失败自动拉黑并重选；坏节点黑名单带 30 分钟 TTL，临时失败自动释放，不被永久拉黑。
 - **节点供给质量（1.1.13）**：优选加进池门槛——连续 2 轮延迟测速存活的节点才进真实端点验证池（达标池为空自动回退全量，冷启动不锁死），AI 组与外网组分开计数；订阅源收口为 GitHub精选聚合单源（zhuhaiuk 已并入聚合，台湾本地源实测全灭删除）。
+- **优选提速与监控（1.1.14）**：候选筛查改轻量验证（全部检查项一次并发、失败不串行补测、不探外网组出口、不跑 claude.ai 指纹重探），出口 IP 归属加 10 分钟缓存并改多源并发取首个结果；外网组新增 IP 敏感站验证（Reddit / X / Netflix / Spotify，只计分不否决）、地区偏好（默认 US/JP/SG/TW/HK，可配 `global_region_prefer`）与敏感站通过项优先排序；新增每日统计（按来源/地区存活数、AI 通过数、外网敏感站通过数，写 `run/stats.json` 保留 14 天）与阈值告警；首页按 Clash Verge 风格集中为一屏（主卡 + 外网组与今日统计 + 网站测试 + IP 信息 + 快速开关与 DNS + 接入方式）。
 - **地区池分组**：按国家 / 地区拆分 url-test 池，可单独锁地区池；Google / Gemini 网页统一走 AI 组。
 - **规则热重载**：`rules/` 两张域名表可在控制台编辑，`reload` 热生效，不换节点、不断连接。
 - **订阅与自建节点**：支持订阅链接 / 本地 YAML；支持粘贴 `ss / vmess / vless / trojan / hysteria2` 分享链接作为自建节点，自建节点优先入选。
@@ -49,7 +50,7 @@
 
 ## 快速开始
 
-1. 在仓库页面点 `aiproxy-1.1.13-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
+1. 在仓库页面点 `aiproxy-1.1.14-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -127,7 +128,7 @@ aiproxy/
 ├─ aiproxy.cmd            Windows 启动器（无参 = 控制台；带参 = 透传命令）
 ├─ aiproxy.ico            程序图标
 ├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.1.13-win-x64.zip   发布包
+├─ aiproxy-1.1.14-win-x64.zip   发布包
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
 │  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
