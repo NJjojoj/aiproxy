@@ -22,6 +22,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
   python aiproxy.py check [--full]   # 实测矩阵：国内站点 直连/经代理、AI 站点 直连/经代理、速度、系统代理归属、监听
   python aiproxy.py sysproxy on|off|status  # 可选：把系统代理指向本工具（浏览器场景）；国内站点仍 DIRECT
   python aiproxy.py reload            # 改完 rules/ai-domains.txt 后热重载规则（不换节点、不断连接）
+  python aiproxy.py release [--no-push]  # 一键发版：打包自包含 zip + latest.json 并推送 GitHub main
   python aiproxy.py gui              # 控制台（浏览器）+ 内核 + 节点看门狗（5 分钟一验，连续失败自动重选）
 """
 import os, sys, json, time, re, io, base64, secrets, shutil, subprocess, threading, socket
@@ -4810,6 +4811,52 @@ def cmd_pack():
     return True
 
 
+def cmd_release(push=True):
+    """一键发版：打包自包含 zip + latest.json，并把程序/说明/发行件同步提交到 GitHub 仓库 main。
+    用法：python aiproxy.py release [--no-push]"""
+    if not release_notes(VERSION):
+        print('CHANGELOG.md 缺少 %s 的条目，先补再发版' % VERSION)
+        return False
+    if not cmd_pack():
+        return False
+    dist = os.path.join(ROOT, 'dist')
+    if not push:
+        print('已打包（未推送）：%s' % dist)
+        return True
+    work = os.path.join(RUN, 'release-repo')
+    try:
+        if os.path.isdir(os.path.join(work, '.git')):
+            subprocess.run(['git', '-C', work, 'fetch', 'origin', 'main'], check=True, capture_output=True, text=True, timeout=180)
+            subprocess.run(['git', '-C', work, 'reset', '--hard', 'origin/main'], check=True, capture_output=True, text=True, timeout=60)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(os.path.dirname(work), exist_ok=True)
+            subprocess.run(['git', 'clone', '-q', REPO + '.git', work], check=True, capture_output=True, text=True, timeout=600)
+        subprocess.run(['git', '-C', work, 'config', 'user.name', 'NJjojoj'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', work, 'config', 'user.email', '161673075+NJjojoj@users.noreply.github.com'], check=True, capture_output=True)
+        for f in ('aiproxy.py', 'README.md', 'CHANGELOG.md', 'package.json'):
+            src = os.path.join(ROOT, f)
+            if os.path.exists(src):
+                shutil.copy2(src, os.path.join(work, f))
+        shutil.copy2(os.path.join(dist, 'latest.json'), os.path.join(work, 'latest.json'))
+        shutil.copy2(os.path.join(dist, 'aiproxy-%s-win-x64.zip' % VERSION), os.path.join(work, 'aiproxy-%s-win-x64.zip' % VERSION))
+        st = subprocess.run(['git', '-C', work, 'status', '--porcelain'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        if not (st.stdout or '').strip():
+            print('仓库已是最新，无需提交')
+            return True
+        subprocess.run(['git', '-C', work, 'add', '-A'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True)
+        p = subprocess.run(['git', '-C', work, 'push', 'origin', 'main'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+        if p.returncode != 0:
+            print('推送失败：%s' % ((p.stderr or p.stdout or '')[-400:]))
+            return False
+        print('已推送 %s 到 %s main' % (VERSION, REPO))
+        return True
+    except Exception as e:
+        print('发版失败：%s' % e)
+        return False
+
+
 def env_payload():
     c = cfg()
     px = 'http://127.0.0.1:%d' % c['port']
@@ -6946,6 +6993,8 @@ def main(argv):
             return 0 if cmd_update(apply='--apply' in args) else 1
         if cmd == 'pack':
             return 0 if cmd_pack() else 1
+        if cmd == 'release':
+            return 0 if cmd_release(push='--no-push' not in args) else 1
         if cmd == 'restart-console':
             restart_console(); return 0
         if cmd == 'env':
