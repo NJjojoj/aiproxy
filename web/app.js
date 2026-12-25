@@ -25,7 +25,7 @@ const UI = {
   traffic: [], sse: null, sseTry: 0, logSse: null, logLevel: prefGet('logLevel', 'info'), logLines: [], logAuto: true,
   logPaused: false, logFilter: '', offline: false, offlineMsg: '',
   closed: {}, filter: '', showDead: prefGet('showDead', '1') !== '0', connFilter: '', ruleFilter: '', conns: null, rules: null,
-  env: null, manifest: null, homeSig: '', testsSig: '', dnsCheck: null, dnsCheckStamp: 0, connSort: prefGet('connSort', 'down'), ruleEditMode: false,
+  env: null, manifest: null, homeSig: '', testsSig: '', dnsCheck: null, dnsCheckStamp: 0, connSort: prefGet('connSort', 'down'), ruleEditMode: false, customOpen: false,
 };
 const TITLES = {
   home: ['首页', '状态总览'], proxies: ['代理', '策略组与节点'], profiles: ['订阅', '订阅源与节点仓库'],
@@ -47,7 +47,9 @@ const fmtB = n => { n = Number(n) || 0; if (n < 1024) return n.toFixed(0) + ' B'
 const fmtRate = n => fmtB(n) + '/s';
 const fmtMs = d => (d > 0 ? Math.round(d) : '超时');
 const fmtDur = s => { s = Math.floor(Number(s) || 0); if (s < 60) return s + ' 秒'; if (s < 3600) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'; if (s < 86400) return Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分'; return Math.floor(s / 86400) + ' 天 ' + Math.floor(s % 86400 / 3600) + ' 小时'; };
-const ago = ts => { if (!ts) return '—'; const d = Date.now() / 1000 - Number(ts); if (d < 0 || d > 1e9) return '—'; return fmtDur(d) + '前'; };
+const fmtEvery = s => { s = Math.floor(Number(s) || 0); if (s >= 60 && s % 60 === 0) return (s / 60) + ' 分钟'; if (s >= 60) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'; return s + ' 秒'; };
+const ago = ts => { if (!ts) return '—'; const d = Date.now() / 1000 - Number(ts); if (!isFinite(d) || d < 0 || d > 1e9) return '—'; if (d < 5) return '刚刚'; return fmtDur(d) + '前'; };
+const durSince = ts => { const t = typeof ts === 'number' ? ts : Date.parse(ts); if (!t || !isFinite(t)) return '—'; const d = (Date.now() - t) / 1000; if (d < 0 || d > 1e9) return '—'; return fmtDur(d); };
 const dlClass = n => !n.alive ? 'x' : (!n.delay ? 'x' : n.delay <= 300 ? 'g' : n.delay <= 800 ? 'y' : 'r');
 const dlText = n => !n.alive || !n.delay ? '×' : n.delay;
 
@@ -56,15 +58,30 @@ const LV = { trace: 0, debug: 1, info: 2, warning: 3, error: 4, fatal: 4 };
 const LV_NAME = { trace: 'trace', debug: 'debug', info: 'info', warning: 'warning', warn: 'warning', error: 'error', fatal: 'error' };
 const lvRank = lv => (LV[String(lv || '').toLowerCase()] === undefined ? 2 : LV[String(lv || '').toLowerCase()]);
 const LOG_LEVEL_RE = /\blevel=([a-z]+)\b/i;
-function normLog(l) {                       // 把 mihomo 原始行里的 level=xxx 提取为真实级别并去掉该前缀
+const LOG_TIME_RE = /\btime="([^"]+)"/;
+const LOG_MSG_RE = /\bmsg="((?:[^"\\]|\\.)*)"/;
+function fmtLogTime(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) { const m = /T(\d{2}:\d{2}:\d{2})/.exec(iso); return m ? m[1] : ''; }
+  return d.toLocaleTimeString('zh-CN', { hour12: false });
+}
+function normLog(l) {                       // 把 mihomo 原始行里的 time/level/msg 拆成时间、级别、正文
   let lv = LV_NAME[String(l.lv || '').toLowerCase()] || 'info';
   let m = String(l.m == null ? '' : l.m);
+  let t = l.t || '';
   const hit = LOG_LEVEL_RE.exec(m);
   if (hit && LV_NAME[hit[1].toLowerCase()]) {
     lv = LV_NAME[hit[1].toLowerCase()];
     m = m.replace(LOG_LEVEL_RE, '').replace(/^\s+/, '');
   }
-  return { t: l.t || '', lv, m };
+  const th = LOG_TIME_RE.exec(m);
+  if (th) {
+    if (!t) t = fmtLogTime(th[1]);
+    m = m.replace(LOG_TIME_RE, '').replace(/^\s+/, '');
+  }
+  const mh = LOG_MSG_RE.exec(m);
+  if (mh) m = mh[1].replace(/\\"/g, '"').replace(/\\n/g, ' ');
+  return { t, lv, m: m.trim() };
 }
 
 async function api(path, body, method) {
@@ -216,7 +233,7 @@ async function tick() {
     const s = await api('/api/status');
     if (!s || s.error || typeof s.running !== 'boolean') { showOffline('status 响应不完整：' + String(JSON.stringify(s)).slice(0, 200)); return; }
     UI.status = s; updateChrome(); clearOffline();
-    if (UI.page === 'home') { if (!UI_targets) await loadTargets(); renderHome(true); }
+    if (UI.page === 'home') { if (!UI_targets) await loadTargets(); renderHome(true); if (!UI.env && !UI._envLoading) loadEnv(); }
     paintHomeLive();   // 侧栏流量/内存/连接在任意页面都刷新
     if (UI.page === 'tests') { if (!UI_targets) await loadTargets(); renderTests(true); }
     if (UI.page === 'proxies' && s.running && !UI.curJob && Date.now() - (UI._lastNodes || 0) > 6000) { UI._lastNodes = Date.now(); await loadNodes(); if (UI.page === 'proxies') renderProxies(true); }
@@ -229,7 +246,9 @@ function updateChrome() {
   const s = UI.status; if (!s) return;
   $('#core-dot').className = 'dot ' + (s.running ? (s.busy ? 'busy' : 'on') : '');
   $('#core-text').textContent = s.running ? ('内核 运行中' + (s.busy ? ' · ' + (OPNAME[s.busy] || s.busy) : '')) : '内核 未运行';
-  $('#core-sub').textContent = s.running ? ('127.0.0.1:' + s.port + ' · ' + s.nodes_alive + '/' + s.nodes_total + ' 节点存活 · 规则 ' + s.rules_count + ' 条') : ('aiproxy · mihomo ' + (s.core_version || ''));
+  $('#core-sub').innerHTML = s.running
+    ? '<span class="cs-line">127.0.0.1:' + esc(s.port) + '</span><span class="cs-line">' + esc(s.nodes_alive + '/' + s.nodes_total) + ' 存活 · 规则 ' + esc(s.rules_count || 0) + ' 条</span>'
+    : 'aiproxy · mihomo ' + esc(s.core_version || '');
   $('#nav-alive').textContent = s.running ? (s.nodes_alive + '/' + s.nodes_total) : '';
   $('#nav-rules').textContent = s.rules_count || '';
   applyTheme(s.theme);
@@ -326,7 +345,7 @@ function geoTilesHtml(g, tiles) {
     ['出口 IP', g.query || '—'],
     ['国家 / 地区', [cname, cc ? '(' + cc + ')' : '', g.regionName].filter(Boolean).join(' ') || '—'],
     ['城市', [g.city, g.district && g.district !== g.city ? g.district : '', g.postal].filter(Boolean).join(' · ') || '—'],
-    ['时区', [g.timezone, [g.timezoneAbbr, g.utcOffset].filter(Boolean).join(' ')].filter(Boolean).join(' · ') || '—'],
+    ['时区', [g.timezone, g.utcOffset].filter(Boolean).join(' · ') || '—'],
     ['运营商', g.isp || g.org || '—'],
     ['AS', g.asFull || g.as || '—'],
   ];
@@ -409,7 +428,7 @@ function renderTests(light) {
       <div class="verify-grid">${verifyChips(s.last_verify, aiTargets, 'ai', prioRow ? aiTargets[0].name : null)}</div>
       ${Object.keys(s.bad || {}).length ? '<div class="mut" style="margin-top:6px;font-size:12px">黑名单 ' + Object.keys(s.bad).length + ' 个节点 <a href="#" data-act="clearbad">清除</a></div>' : ''}
     </div>
-    <div class="card"><h2>外网通用站验证 <span class="right">${s.global_pinned ? '<span class="pill mute" title="' + esc(s.global_pinned) + '">' + esc(s.global_pinned) + '</span>' : ''}<span class="mut">${s.global_verify && Object.keys(s.global_verify).length ? '上次 ' + ago(s.watch_global_ok || 0) : ''}</span><button class="btn sm" data-act="verify-global" ${running ? '' : 'disabled'}>立即验证</button><button class="btn sm" data-act="tg-add" data-group="global" title="添加验证目标">＋目标</button></span></h2>
+    <div class="card global-card"><h2>外网通用站验证 <span class="right">${s.global_pinned ? '<span class="pill mute" title="' + esc(s.global_pinned) + '">' + esc(s.global_pinned) + '</span>' : ''}<span class="mut">${s.global_verify && Object.keys(s.global_verify).length ? '上次 ' + ago(s.watch_global_ok || 0) : ''}</span><button class="btn sm" data-act="verify-global" ${running ? '' : 'disabled'}>立即验证</button><button class="btn sm" data-act="tg-add" data-group="global" title="添加验证目标">＋目标</button></span></h2>
       <div class="verify-grid">${verifyChips(s.global_verify, UI_targets && UI_targets.global, 'global')}</div>
       ${Object.keys(s.bad_global || {}).length ? '<div class="mut" style="margin-top:6px;font-size:12px">外网黑名单 ' + Object.keys(s.bad_global).length + ' 个节点</div>' : ''}
     </div>
@@ -419,8 +438,8 @@ function renderTests(light) {
       <div class="mut" style="font-size:12px">测全部延迟只刷新每个节点的延迟；智能优选会按延迟排序 → 真实端点验证 → 固定最快的可用节点。当前：${esc(s.pinned || s.selected || '未选择')}${s.pinned ? '（已固定）' : '（自动）'}</div>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="delayall" ${busy || !running ? 'disabled' : ''}>⟳ 测全部延迟</button><button class="btn primary" data-act="test" ${busy || !running ? 'disabled' : ''}>⚡ 智能优选</button></div>
     </div>
-    <div class="card"><h2>出口地区（按 IP 粗判） <span class="right"><span class="mut">${s.ai_exit_geo ? 'AI：' + esc(s.ai_exit_geo) : ''}${s.ai_exit_geo && s.exit_geo ? ' · ' : ''}${s.exit_geo ? '外网：' + esc(s.exit_geo) : ''}</span></span></h2>
-      <div id="tests-geo">${geoCardHtml(s)}</div>
+    <div class="card"><h2>出口地区（按 IP 粗判）</h2>
+      <div id="tests-geo">${geoCardHtml(s, true)}</div>
       <div class="mut" style="margin-top:8px;font-size:12px">AI 组出口经 chatgpt.com/cdn-cgi/trace 取 IP、外网组出口经 ip-api.com 等接口查询；仅供控制台展示，不参与节点判定。</div>
     </div>
   </div>`;
@@ -439,7 +458,7 @@ function dnsCheckHtml() {
 function renderHome(light) {
   const s = UI.status; const el = pg('home'); if (!s) { el.innerHTML = '<div class="empty">加载中…</div>'; return; }
   const sig = [s.running, s.pinned, s.selected, s.mode, s.busy, s.sysproxy && s.sysproxy.enabled, s.autostart, s.nodes_alive, s.nodes_total,
-    JSON.stringify(s.tun || {}), JSON.stringify(s.dns || {}), JSON.stringify(s.last_verify), JSON.stringify(s.global_verify || {}), s.watchdog_ok, s.uptime >= 60 ? Math.floor(s.uptime / 60) : 0,
+    JSON.stringify(s.tun || {}), JSON.stringify(s.dns || {}), JSON.stringify(s.last_verify), JSON.stringify(s.global_verify || {}), s.watchdog_ok, s.watch_interval, s.uptime >= 60 ? Math.floor(s.uptime / 60) : 0,
     s.port, s.rules_count, s.core_version, s.claude_region || '', s.exit_geo || '', JSON.stringify(s.sys_info || {}),
     UI_targets && UI_targets.ai ? UI_targets.ai.map(t => t.name + (t.core ? '+' : '-')).join(',') : '',
     UI_targets && UI_targets.global ? UI_targets.global.map(t => t.name).join(',') : '', UI.dnsCheckStamp || 0].join('|');
@@ -469,7 +488,7 @@ function renderHome(light) {
       <button class="btn sm" data-act="restart" ${s.busy ? 'disabled' : ''}>↻ 重启</button>
     </div>
     </div>
-    <div class="chart-head"><span id="chart-peak">峰值 —</span><span class="mut">最近 2 分钟 · <i class="lg down"></i>下载 <i class="lg up"></i>上传</span></div>
+    <div class="chart-head"><span id="chart-peak">峰值 —</span><span class="mut chart-legend">最近 2 分钟 · <i class="lg down"></i>下载 <i class="lg up"></i>上传</span></div>
     <canvas class="chart" id="chart"></canvas>
   </div>
   <div class="card hd-dns"><h2>DNS <span class="right"><span class="pill ${s.dns && s.dns.fake_ip ? 'on' : ''}">${s.dns && s.dns.fake_ip ? 'fake-ip 已开' : 'fake-ip 已关'}</span><button class="btn sm" data-act="dns-check" ${running ? '' : 'disabled'} title="向内核 DNS 监听口发真实查询：AI 登录域名应回 198.18.x.x 假 IP，其余回真实 IP">检测解析</button></span></h2>
@@ -491,7 +510,7 @@ function renderHome(light) {
     <div class="card hd-tests"><h2>网站测试 <span class="right"><button class="btn sm" data-act="nav" data-page="tests">查看详情</button></span></h2>
       ${webTestHtml(s)}
     </div>
-    <div class="card hd-ip"><h2>IP 信息 <span class="right"><span class="mut" id="hs-geo-time">${s.geo_time ? '更新于 ' + ago(s.geo_time) : ''}</span>${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<button class="btn sm" data-act="geo-refresh" title="只刷新出口 IP 归属，不跑节点验证、不换节点" ${running ? '' : 'disabled'}>刷新</button></span></h2>
+    <div class="card hd-ip"><h2>IP 信息 <span class="right"><span class="mut" id="hs-geo-time">${(s.ai_geo_time || s.geo_time) ? (s.ai_geo_time ? 'AI 出口更新于 ' : '更新于 ') + ago(s.ai_geo_time || s.geo_time) : ''}</span>${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<button class="btn sm" data-act="geo-refresh" title="只刷新出口 IP 归属，不跑节点验证、不换节点" ${running ? '' : 'disabled'}>刷新</button></span></h2>
       <div id="hs-geo">${geoCardHtml(s, true)}</div>
     </div>
     <div class="card hd-kernel"><h2>内核信息</h2>
@@ -518,8 +537,8 @@ function renderHome(light) {
     <div class="toggle-row"><div class="t"><b>系统代理</b><span>${sp.enabled ? (sp.mine ? '已由 aiproxy 接管 → 127.0.0.1:' + s.port + '（国内仍按规则直连）' : '被其它软件占用：' + esc(sp.owner || sp.server || '') + '，未改动') : '关闭 · 浏览器 / 系统不走代理'}</span></div><button class="switch ${sp.enabled && sp.mine ? 'on' : ''}" data-act="sysproxy" data-on="${sp.enabled && sp.mine ? '0' : '1'}" title="开/关系统代理"></button></div>
     <div class="toggle-row"><div class="t"><b>TUN 模式</b><span>${s.tun && s.tun.active ? '网络层接管，全部应用免配置走代理' : (s.tun && s.tun.enabled ? '已开启，等待管理员内核加载' : '关闭。开启后浏览器 / Electron / Python 全自动走代理')}</span></div><button class="switch ${s.tun && s.tun.enabled ? 'on' : ''}" data-act="tun-toggle" data-on="${s.tun && s.tun.enabled ? '0' : '1'}" title="开/关 TUN 模式"></button>${s.tun && s.tun.enabled && !s.tun.active && !s.admin ? '<button class="btn sm" data-act="tun-elevate" title="弹出 UAC，以管理员身份重启控制台与内核">管理员重启</button>' : ''}</div>
     <div class="toggle-row"><div class="t"><b>开机自启</b><span>登录后静默启动内核与看门狗（不弹窗）</span></div><button class="switch ${s.autostart ? 'on' : ''}" data-act="autostart" data-on="${s.autostart ? '0' : '1'}"></button></div>
-    <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${s.watch_interval}s 验证节点，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
-    <div class="toggle-row"><div class="t"><b>内核</b><span>${running ? '运行中 · 点击关闭内核' : '已停止 · 点击启动内核'}</span></div><button class="switch ${running ? 'on' : ''}" data-act="core" data-on="${running ? '0' : '1'}"></button></div>
+    <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${fmtEvery(s.watch_interval)}验证节点，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
+    <div class="toggle-row wide"><div class="t"><b>内核</b><span>${running ? '运行中 · 点击关闭内核' : '已停止 · 点击启动内核'}</span></div><button class="switch ${running ? 'on' : ''}" data-act="core" data-on="${running ? '0' : '1'}"></button></div>
     </div>
   </div>
   <div class="card hd-access"><h2>接入方式 <span class="right"><button class="btn sm" data-act="nav" data-page="settings">更多</button></span></h2>
@@ -543,10 +562,21 @@ function renderHome(light) {
   drawChart();
 }
 async function loadEnv() {
-  if (!UI.env) { try { UI.env = await api('/api/env'); } catch (e) { return; } }
-  const e = UI.env, el = $('#home-env'); if (!el || !e) return;
+  const el = $('#home-env'); if (!el) return;
+  if (!UI.env) {
+    if (UI._envLoading) return;
+    UI._envLoading = true;
+    try { UI.env = await api('/api/env'); } catch (e) { UI.env = null; } finally { UI._envLoading = false; }
+  }
+  const box = $('#home-env'); if (!box) return;
+  const e = UI.env;
+  if (!e || !e.proxy) {
+    box.innerHTML = '<div class="env-err"><span class="mut">读取接入方式失败</span><button class="btn sm" data-act="env-retry">重试</button></div>';
+    return;
+  }
   const envStr = "$env:HTTP_PROXY='" + e.proxy + "'; $env:HTTPS_PROXY=$env:HTTP_PROXY";
-  el.innerHTML = `<b>HTTP(S)_PROXY</b><div><code class="copy" data-copy="${esc(envStr)}" title="点击复制">${esc(envStr)}</code></div>
+  const envHtml = envStr.split('; ').map(esc).join(';<br>');
+  box.innerHTML = `<b>HTTP(S)_PROXY</b><div><code class="copy" data-copy="${esc(envStr)}" title="点击复制">${envHtml}</code></div>
     <b>SOCKS5</b><div><code class="copy" data-copy="${esc(e.socks)}" title="点击复制">${esc(e.socks)}</code></div>
     <b>PAC</b><div><code class="copy" data-copy="${esc(e.pac)}" title="点击复制">${esc(e.pac)}</code></div>`;
 }
@@ -741,11 +771,15 @@ async function renderCustom(light) {
       <div class="mut" style="font-size:12px">还没有自建节点。贴一条分享链接即可（VPS 自建 / 机场单节点），支持 ss:// vmess:// vless:// trojan:// hysteria2:// —— 自建节点排在所有免费节点之前，AI 与外网组优先使用。</div></div>`;
     return;
   }
-  box.innerHTML = `<div class="card"><h2>自建节点 <span class="right"><span class="pill on">${UI.custom.length} 个</span><button class="btn sm primary" data-act="customadd-open">+ 添加</button></span></h2>
+  const all = UI.custom, limit = 8, open = !!UI.customOpen;
+  const shown = open ? all : all.slice(0, limit);
+  const more = all.length > limit ? `<div class="custom-more"><button class="btn sm" data-act="custom-toggle">${open ? '收起' : '展开全部 ' + all.length + ' 个'}</button></div>` : '';
+  box.innerHTML = `<div class="card"><h2>自建节点 <span class="right"><span class="pill on">${all.length} 个</span><button class="btn sm primary" data-act="customadd-open">+ 添加</button></span></h2>
     <div class="mut" style="font-size:12px;margin-bottom:10px">排在所有免费节点之前；AI / 外网自动组优先用它。</div>
-    <div class="chips">${UI.custom.map(n => `<div class="chip"><div class="nm"><b>${esc(n.name)}</b><br><span class="mut">${esc(n.type)} · ${esc(n.server)}:${esc(n.port)}</span></div>
-      <span class="dl ${n.alive === false ? 'x' : (n.delay && n.delay <= 300 ? 'g' : (n.delay && n.delay <= 800 ? 'y' : 'x'))}">${n.delay && n.delay > 0 ? n.delay : ''}</span>
-      <button class="btn sm danger" data-act="customrm" data-index="${n.index}" data-name="${esc(n.name)}">删除</button></div>`).join('')}</div></div>`;
+    <div class="chips custom-chips">${shown.map(n => {
+      const dl = n.delay && n.delay > 0 ? `<span class="dl ${n.delay <= 300 ? 'g' : n.delay <= 800 ? 'y' : 'r'}">${n.delay}</span>` : '';
+      return `<div class="chip custom"><div class="nm"><b title="${esc(n.name)}">${esc(n.name)}</b><span class="mut" title="${esc(n.type + ' · ' + n.server + ':' + n.port)}">${esc(n.type)} · ${esc(n.server)}:${esc(n.port)}</span></div>${dl}<button class="btn sm danger chip-del" data-act="customrm" data-index="${n.index}" data-name="${esc(n.name)}">删除</button></div>`;
+    }).join('')}</div>${more}</div>`;
 }
 function openCustomDialog() {
   modal('添加自建节点',
@@ -798,7 +832,7 @@ async function loadManifest() {
   const files = [[mainFile, '精选节点', mainCnt]];
   box.innerHTML = `<div class="card"><h2>节点仓库 <span class="right"><a href="${esc(r.repo)}" target="_blank" rel="noopener">${esc(r.repo.replace('https://github.com/', 'github.com/'))}</a><span class="pill on">更新 ${esc(m.updated_at || '—')}</span><button class="btn sm" data-act="manifest-refresh">刷新</button></span></h2>
     <div class="mut" style="font-size:12px;margin-bottom:10px">GitHub Actions 每 3 小时：免费源 → mihomo 测活 → 外网复验。订阅就是这里的文件，软件「更新订阅」= 拉最新产物。香港节点已被排除（AI 服务对港区出口返回 400）。</div>
-    <div class="chips" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr))">${files.map(([fn, title, cnt]) => { const on = have.has(r.repo + fn); return `<div class="chip ${on ? 'sel' : ''}" style="cursor:default"><div class="nm"><b>${esc(title)}</b><br><span class="mut">${esc(fn)} · ${esc(cnt)}</span></div>${on ? '<span class="pill on">已添加</span>' : `<button class="btn sm primary" data-act="repoadd" data-file="${esc(fn)}">添加</button>`}</div>`; }).join('')}</div>
+    <div class="chips" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">${files.map(([fn, title, cnt]) => { const on = have.has(r.repo + fn); return `<div class="chip ${on ? 'sel' : ''}" style="cursor:default"><div class="nm"><b>${esc(title)}</b><br><span class="mut">${esc(fn)} · ${esc(cnt)}</span></div>${on ? '<span class="pill on">已添加</span>' : `<button class="btn sm primary" data-act="repoadd" data-file="${esc(fn)}">添加</button>`}</div>`; }).join('')}</div>
     ${regionLine ? '<div class="mut" style="font-size:12px;margin-top:8px">地区分布：' + esc(regionLine) + '</div>' : ''}</div>`;
 }
 
@@ -814,7 +848,7 @@ async function renderConnections(light) {
       <div class="seg mini" id="conn-sort">${[['down', '按流量'], ['time', '按时间']].map(([v, n]) => '<button data-act="conn-sort" data-val="' + v + '" class="' + (UI.connSort === v ? 'active' : '') + '">' + n + '</button>').join('')}</div>
       <span class="mut" style="font-size:12px">只显示经过 aiproxy 内核（127.0.0.1:${s.port}）的连接；规则模式下国内站点直连，不经过内核。</span></div>
       <div class="card" style="padding:12px"><div class="stat" id="conn-stat"></div></div>
-      <div class="table-wrap" style="margin-top:12px;max-height:calc(100vh - 270px)"><table class="tbl conn-tbl"><thead><tr><th>主机</th><th>网络</th><th>进程</th><th>规则</th><th>链路</th><th class="d">↓</th><th class="d">↑</th><th class="d">时长</th><th></th></tr></thead><tbody id="conn-body"></tbody></table></div>`;
+      <div class="table-wrap" style="margin-top:12px;max-height:calc(100vh - 270px)"><table class="tbl conn-tbl"><thead><tr><th>主机</th><th>网络</th><th>进程</th><th>规则</th><th>链路</th><th class="d">↓</th><th class="d">↑</th><th class="d">已连接</th><th></th></tr></thead><tbody id="conn-body"></tbody></table></div>`;
     $('#conn-filter').addEventListener('input', e => { UI.connFilter = e.target.value.trim().toLowerCase(); renderConnRows(); });
     if (s.running) await loadConns();
   }
@@ -834,7 +868,7 @@ function renderConnRows() {
     const host = md.host || md.destinationIP || '';
     const chain = (x.chains || []).slice().reverse().join(' → ');
     const viaAI = (x.chains || []).some(n => UI.nodes.find(k => k.name === n)) || chain.includes('AI');
-    return `<tr><td class="w" title="${esc(host)}">${esc(host)}${md.destinationPort ? '<span class="mut">:' + esc(md.destinationPort) + '</span>' : ''}</td><td>${esc(md.network || '')}</td><td class="w">${esc(md.process || '—')}</td><td><span class="pill ${viaAI ? 'acc' : 'on'}">${esc(x.rule || '')}${x.rulePayload ? ' · ' + esc(x.rulePayload) : ''}</span></td><td class="w">${esc(chain)}</td><td class="d">${fmtB(x.download)}</td><td class="d">${fmtB(x.upload)}</td><td class="d mut">${ago(Date.parse(x.start) / 1000)}</td><td><button class="icon-btn" data-act="connclose" data-id="${esc(x.id)}" title="断开">✕</button></td></tr>`;
+    return `<tr><td class="w" title="${esc(host)}">${esc(host)}${md.destinationPort ? '<span class="mut">:' + esc(md.destinationPort) + '</span>' : ''}</td><td>${esc(md.network || '')}</td><td class="w">${esc(md.process || '—')}</td><td><span class="pill ${viaAI ? 'acc' : 'on'}">${esc(x.rule || '')}${x.rulePayload ? ' · ' + esc(x.rulePayload) : ''}</span></td><td class="w">${esc(chain)}</td><td class="d">${fmtB(x.download)}</td><td class="d">${fmtB(x.upload)}</td><td class="d mut">${durSince(x.start)}</td><td><button class="icon-btn" data-act="connclose" data-id="${esc(x.id)}" title="断开">✕</button></td></tr>`;
   }).join('');
 }
 
@@ -846,7 +880,10 @@ async function renderRules(light) {
       <div class="table-wrap" style="max-height:calc(100vh - 220px)"><table class="tbl rules-tbl"><thead><tr><th>#</th><th>类型</th><th>匹配</th><th>出站</th></tr></thead><tbody id="rule-body"></tbody></table></div>`;
     $('#rule-filter').addEventListener('input', e => { UI.ruleFilter = e.target.value.trim().toLowerCase(); renderRuleRows(); });
     UI.rules = null;
-    if (s.running) { const r = await api('/api/rules'); UI.rules = r.rules || []; } else { UI.rules = buildRulesPreview(); }
+    if (s.running) {
+      const body = $('#rule-body'); if (body) body.innerHTML = '<tr><td colspan="4" class="mut">加载中…</td></tr>';
+      const r = await api('/api/rules'); UI.rules = r.rules || [];
+    } else { UI.rules = buildRulesPreview(); }
   }
   renderRuleRows();
 }
@@ -975,8 +1012,10 @@ async function renderEnvTable(el) {
   if (!el) return;
   if (!UI.env) { try { UI.env = await api('/api/env'); } catch (e) { el.innerHTML = '<div class="mut">读取失败</div>'; return; } }
   const e = UI.env;
-  el.innerHTML = `<div class="kv"><b>PowerShell</b><div><code class="copy" data-copy="${esc(e.ps)}" title="点击复制">${esc(e.ps)}</code></div>
-    <b>CMD</b><div><code class="copy" data-copy="${esc(e.cmd)}" title="点击复制">${esc(e.cmd)}</code></div>
+  const psHtml = String(e.ps || '').split('; ').map(esc).join(';<br>');
+  const cmdHtml = String(e.cmd || '').split(' && ').map(esc).join(' &amp;&amp;<br>');
+  el.innerHTML = `<div class="kv"><b>PowerShell</b><div><code class="copy" data-copy="${esc(e.ps)}" title="点击复制">${psHtml}</code></div>
+    <b>CMD</b><div><code class="copy" data-copy="${esc(e.cmd)}" title="点击复制">${cmdHtml}</code></div>
     <b>SOCKS5</b><div><code class="copy" data-copy="${esc(e.socks)}" title="点击复制">${esc(e.socks)}</code></div>
     <b>PAC</b><div><code class="copy" data-copy="${esc(e.pac)}" title="点击复制">${esc(e.pac)}</code></div>
     <b>Git</b><div><code class="copy" data-copy="${esc(e.git)}" title="点击复制">${esc(e.git)}</code></div>
@@ -1089,6 +1128,8 @@ document.addEventListener('click', async e => {
     await tick(); return;
   }
   if (act === 'copy') { UI.copy(d.copy, el); return; }
+  if (act === 'env-retry') { UI.env = null; loadEnv(); return; }
+  if (act === 'custom-toggle') { UI.customOpen = !UI.customOpen; renderCustom(); return; }
   if (act === 'core') { runJob(d.on === '1' ? 'start' : 'stop'); return; }
   if (['start', 'stop', 'restart', 'test', 'check', 'checkfull', 'reload', 'subupdate', 'verify', 'verify-global', 'clearbad', 'delayall'].includes(act)) {
     if (act === 'geo-refresh') { el.disabled = true; const old = el.textContent; el.textContent = '查询中…'; let r; try { r = await api('/api/geo'); } catch (e) { r = { ok: false, error: e && e.message ? e.message : String(e) }; } el.disabled = false; el.textContent = old; if (!r || r.error || r.ok === false) { toast('IP 查询失败：' + ((r && r.error) || '各数据源均无响应'), 'bad'); return; } toast('IP 信息已更新（' + ((r.geo_info && r.geo_info.source) || '出口归属') + '）', 'ok'); await tick(); return; }

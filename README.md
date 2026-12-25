@@ -1,9 +1,9 @@
-# aiproxy · 私人专用 AI 专用分流代理（V1.1.11）
+# aiproxy · 私人专用 AI 专用分流代理（V1.1.12）
 
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.1.11-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.12-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -37,6 +37,7 @@
 - **Web 控制台**：首页 / 代理 / 订阅 / 连接 / 规则 / 日志 / 测试 / 设置，带离线兜底面板、日志级别筛选、连接排序、流量曲线。
   - **首页仪表盘**（2026-12-20 起，按 Clash Verge 首页组织）：流量统计（累计上下行 / 活动连接 / 内存）、网站测试（AI 与外网通用站可达概览）、IP 信息（出口 IP 归属，多源回退 ip-api 主源 + ipwho.is / ip.sb / freeipapi / ipapi.is / ipinfo.io）、内核信息、系统信息，下接快速开关与接入方式。
   - **测试页**：AI 可用性验证、外网通用站验证（含优先项、黑名单、目标增删）、节点延迟测试（测全部延迟 / 智能优选）、出口地区粗判，均从首页迁入独立页面。
+  - **界面排版（1.1.12）**：首页曲线/图例不再折行、出口信息两列对齐、快速开关整行收尾、接入方式失败可重试；测试页验证卡两列对齐、出口地区紧凑瓷砖；订阅页两列卡片 + 自建节点折叠展开；连接时长、日志时间/级别/正文解析、时间文案统一为可读中文。
 - **程序自更新**：读取根目录 `latest.json` 检查版本，下载更新包覆盖程序文件并自动备份旧版。
 
 ## 前置要求
@@ -47,7 +48,7 @@
 
 ## 快速开始
 
-1. 在仓库页面点 `aiproxy-1.1.11-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
+1. 在仓库页面点 `aiproxy-1.1.12-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -126,7 +127,7 @@ aiproxy/
 ├─ aiproxy.ico            程序图标
 ├─ tw_nodes.yaml          本地维护的台湾节点订阅（随包分发）
 ├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.1.11-win-x64.zip   发布包
+├─ aiproxy-1.1.12-win-x64.zip   发布包
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
 │  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
