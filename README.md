@@ -1,9 +1,9 @@
-# aiproxy · 私人专用 AI 专用分流代理（V1.1.10）
+# aiproxy · 私人专用 AI 专用分流代理（V1.1.11）
 
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.1.10-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.11-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -47,7 +47,7 @@
 
 ## 快速开始
 
-1. 在仓库页面点 `aiproxy-1.1.10-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
+1. 在仓库页面点 `aiproxy-1.1.11-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -126,7 +126,7 @@ aiproxy/
 ├─ aiproxy.ico            程序图标
 ├─ tw_nodes.yaml          本地维护的台湾节点订阅（随包分发）
 ├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.1.10-win-x64.zip   发布包
+├─ aiproxy-1.1.11-win-x64.zip   发布包
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
 │  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
