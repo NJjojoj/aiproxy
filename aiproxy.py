@@ -4846,16 +4846,16 @@ def cmd_release(push=True):
     work = os.path.join(RUN, 'release-repo')
     try:
         if os.path.isdir(os.path.join(work, '.git')):
-            subprocess.run(['git', '-C', work, 'fetch', 'origin', 'main'], check=True, capture_output=True, text=True, timeout=180)
-            subprocess.run(['git', '-C', work, 'reset', '--hard', 'origin/main'], check=True, capture_output=True, text=True, timeout=60)
+            subprocess.run(['git', '-C', work, 'fetch', 'origin', 'main'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
+            subprocess.run(['git', '-C', work, 'reset', '--hard', 'origin/main'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         else:
             # 部分克隆 + 稀疏检出：不下载历史发行包（几十 MB），只取小文件，秒级完成
             shutil.rmtree(work, ignore_errors=True)
             os.makedirs(os.path.dirname(work), exist_ok=True)
-            subprocess.run(['git', 'clone', '-q', '--filter=blob:none', '--no-checkout', REPO + '.git', work], check=True, capture_output=True, text=True, timeout=300)
-            subprocess.run(['git', '-C', work, 'sparse-checkout', 'init', '--cone'], check=True, capture_output=True, text=True, timeout=60)
-            subprocess.run(['git', '-C', work, 'sparse-checkout', 'set', '--no-cone', '/*', '!/aiproxy-*.zip'], check=True, capture_output=True, text=True, timeout=60)
-            subprocess.run(['git', '-C', work, 'checkout', '-q', 'main'], check=True, capture_output=True, text=True, timeout=120)
+            subprocess.run(['git', 'clone', '-q', '--filter=blob:none', '--no-checkout', REPO + '.git', work], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
+            subprocess.run(['git', '-C', work, 'sparse-checkout', 'init', '--cone'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            subprocess.run(['git', '-C', work, 'sparse-checkout', 'set', '--no-cone', '/*', '!/aiproxy-*.zip'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            subprocess.run(['git', '-C', work, 'checkout', '-q', 'main'], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         subprocess.run(['git', '-C', work, 'config', 'user.name', 'NJjojoj'], check=True, capture_output=True)
         subprocess.run(['git', '-C', work, 'config', 'user.email', '161673075+NJjojoj@users.noreply.github.com'], check=True, capture_output=True)
         for f in ('aiproxy.py', 'README.md', 'CHANGELOG.md', 'package.json'):
@@ -4869,7 +4869,7 @@ def cmd_release(push=True):
             print('仓库已是最新，无需提交')
             return True
         subprocess.run(['git', '-C', work, 'add', '-A', '--sparse'], check=True, capture_output=True)
-        subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True)
+        subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace')
         p = subprocess.run(['git', '-C', work, 'push', 'origin', 'main'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
         if p.returncode != 0:
             print('推送失败：%s' % ((p.stderr or p.stdout or '')[-400:]))

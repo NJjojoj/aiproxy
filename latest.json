@@ -2,8 +2,8 @@
   "version": "1.1.10",
   "asset": "aiproxy-1.1.10-win-x64.zip",
   "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.10-win-x64.zip",
-  "sha256": "a5608cf293dfd9f067c0fff939247c87cab2af681019593ffc7236eb5a521496",
-  "size": 34603868,
-  "time": "2026-12-25 09:01:07",
+  "sha256": "1a7ad31dc08feb816b5e6a116daa71ceca9d9cd53e1f1fe85433e5e7ed11612e",
+  "size": 34603881,
+  "time": "2026-12-25 09:05:39",
   "notes": "V1.1.10：节点优选与对账——AI 组与外网组真实端点验证结果缓存 10 分钟（同一节点不重复验证，重选更快）；外网组补 pinned 与内核实际选中节点对账（以内核为准回写，修掉固定记录与内核不一致）；clash-sub 新增 4 个订阅源（pawdroid / freefq / ermaozi01 / passcro）扩充节点供给；AI 组继续固定美国。"
 }
