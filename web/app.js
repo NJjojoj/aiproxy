@@ -776,7 +776,7 @@ async function renderCustom(light) {
   const all = UI.custom, limit = 8, open = !!UI.customOpen;
   const shown = open ? all : all.slice(0, limit);
   const more = all.length > limit ? `<div class="custom-more"><button class="btn sm" data-act="custom-toggle">${open ? '收起' : '展开全部 ' + all.length + ' 个'}</button></div>` : '';
-  box.innerHTML = `<div class="card"><h2>自建节点 <span class="right"><span class="pill on">${all.length} 个</span><button class="btn sm primary" data-act="customadd-open">+ 添加</button></span></h2>
+  box.innerHTML = `<div class="card"><h2>自建节点 <span class="right"><span class="pill on">${all.length} 个</span><button class="btn sm" data-act="customclean" title="删除当前延迟测速未通过（死）的自建节点；内核未在跑或未加载的不动">清死节点</button><button class="btn sm primary" data-act="customadd-open">+ 添加</button></span></h2>
     <div class="mut" style="font-size:12px;margin-bottom:10px">排在所有免费节点之前；AI / 外网自动组优先用它。</div>
     <div class="chips custom-chips">${shown.map(n => {
       const dl = n.delay && n.delay > 0 ? `<span class="dl ${n.delay <= 300 ? 'g' : n.delay <= 800 ? 'y' : 'r'}">${n.delay}</span>` : '';
@@ -1175,6 +1175,18 @@ document.addEventListener('click', async e => {
     return;
   }
   if (act === 'customrm') { if (!confirm('删除自建节点「' + d.name + '」？')) return; await api('/api/customrm', { index: Number(d.index) }); toast('已删除，重载中…', 'ok'); renderCustom(); await tick(); return; }
+  if (act === 'customclean') {
+    if (!confirm('删除所有当前延迟测速未通过（死）的自建节点？内核没在跑或未加载的不会动。')) return;
+    const b = $('#act') || document.querySelector('[data-act="customclean"]');
+    if (b) { b.disabled = true; }
+    try {
+      const r = await api('/api/customclean', {});
+      if (r.started) { toast('清理已开始，内核重载中…', 'ok'); UI.customOpen = true; setTimeout(() => { renderCustom(); }, 2500); }
+      else toast('没有可清理的（内核未在跑）', 'warn');
+    } catch (e) { toast('清理失败：' + e.message, 'err'); }
+    finally { if (b) b.disabled = false; }
+    return;
+  }
   if (act === 'manifest-refresh') { const box = $('#repo-card'); if (box) box.innerHTML = '<div class="card"><div class="empty">刷新中…</div></div>'; const r = await api('/api/manifest?force=1'); UI.manifest = r; loadManifest(); return; }
   if (act === 'connclose') { UI.closed[d.id] = 1; await api('/api/connections?id=' + encodeURIComponent(d.id), undefined, 'DELETE'); renderConnRows(); return; }
   if (act === 'connall') { await api('/api/connections', undefined, 'DELETE'); UI.conns = null; await loadConns(); renderConnRows(); toast('已断开全部连接', 'ok'); return; }

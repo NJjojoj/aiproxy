@@ -77,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.14'
-VERSION_LABEL = 'V1.1.14 正式版'
+VERSION = '1.1.15'
+VERSION_LABEL = 'V1.1.15 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -2584,6 +2584,34 @@ def cmd_custom_rm(index):
         save_custom_nodes(nodes)
         return True
     return False
+
+
+def cmd_custom_clean():
+    """一键清死节点：删除当前内核延迟测速未通过（alive=False 或查不到）的自建节点。
+    判定口径：内核 url-test 对该节点测延迟无回包（超时/连接失败）即死；内核没在跑时不动，
+    查不到的节点（未加载进内核）视为未验证也不动，避免误删。返回删除的名称列表。"""
+    nodes = load_custom_nodes()
+    if not is_running():
+        return []
+    try:
+        r = api('GET', '/proxies', timeout=20)
+        live = {name: px for name, px in (r.get('proxies') or {}).items() if isinstance(px, dict)}
+    except Exception:
+        return []
+    kept, removed = [], []
+    for n in nodes:
+        px = live.get(n['name'])
+        if px is None:
+            kept.append(n)          # 内核里查不到：可能没加载，不误删
+            continue
+        alive = px.get('alive', (px.get('extra') or {}).get('alive', False))
+        if alive:
+            kept.append(n)
+        else:
+            removed.append(n['name'])
+    if removed:
+        save_custom_nodes(kept)
+    return removed
 
 
 def cmd_sub_add(url, name=None):
@@ -5320,13 +5348,29 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             cl = load_custom_nodes()
             live = {}
             if is_running():
-                for n in all_nodes():
-                    live[n['name']] = n
+                # 自建节点在内核里是顶层 proxies（providers API 里的 default 组），all_nodes() 会跳过它，
+                # 之前这里用 all_nodes() 建映射导致自建节点全部误显示为死节点；改为直接查 /proxies 全表。
+                try:
+                    r = api('GET', '/proxies', timeout=20)
+                    for name, px in (r.get('proxies') or {}).items():
+                        if not isinstance(px, dict) or px.get('type') in GROUP_TYPES:
+                            continue
+                        hist = px.get('history') or (px.get('extra') or {}).get('history') or []
+                        last = hist[-1] if hist else {}
+                        live[name] = {'alive': bool(px.get('alive', (px.get('extra') or {}).get('alive', False))),
+                                      'delay': last.get('delay', 0) if isinstance(last, dict) else 0}
+                except Exception:
+                    live = {n['name']: n for n in all_nodes()}
             self._json({'nodes': [{'index': i, 'name': n['name'], 'type': n.get('type', ''),
                                    'server': n.get('server', ''), 'port': n.get('port', ''),
                                    'alive': bool(live.get(n['name'], {}).get('alive')),
                                    'delay': (live.get(n['name'], {}) or {}).get('delay')}
                                   for i, n in enumerate(cl)]})
+        elif p == '/api/customclean':
+            def _cc():
+                return {'removed': cmd_custom_clean()}
+            jid = run_job('customclean', _cc)
+            self._json({'started': bool(jid), 'job': jid, 'busy': BUSY['op']})
         elif p == '/api/groups':
             self._json({'groups': groups_payload() if is_running() else [], 'mode': core_mode() if is_running() else 'rule'})
         elif p == '/api/rules':
