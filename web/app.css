@@ -279,6 +279,7 @@ table.tbl.rules-tbl { table-layout: auto; width: 100%; }
 .prof.disabled { opacity: .6; }
 .prof .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--mut); border: 1px solid var(--line); }
 .prof .badge.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.prof .badge.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
 
 /* 日志 */
 .logbox { background: var(--card2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: 12px/1.5 Consolas, "Cascadia Mono", monospace; height: calc(100vh - 250px); min-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; }

@@ -812,13 +812,23 @@ async function renderProfiles(light) {
   if (!subs.length) { list.innerHTML = '<div class="empty">还没有订阅源。点右上角「添加订阅」，或从下方节点仓库一键添加。</div>'; return; }
   list.innerHTML = subs.map(sb => {
     const repo = (sb.url || '').indexOf('NJjojoj/clash-sub') >= 0;
+    const h = sb.health || {};
+    const hbits = [];
+    if (h.last_ok) hbits.push('上次成功 ' + esc(h.last_ok));
+    if (h.elapsed != null) hbits.push('耗时 ' + h.elapsed + 's');
+    if (h.dedupe_skipped) hbits.push('去重跳过 ' + h.dedupe_skipped);
+    if (h.fail_streak) hbits.push('连续失败 ' + h.fail_streak + ' 次');
+    const healthLine = (hbits.length || h.last_err || sb.auto_disabled)
+      ? `<div class="prof-meta" style="margin-top:4px">${hbits.map(x => '<span>' + x + '</span>').join('')}${sb.auto_disabled ? '<span class="badge bad" title="' + esc(sb.disabled_reason || '') + '">自动禁用</span>' : ''}${h.last_err ? '<span class="mut" title="' + esc(h.last_err) + '">错误 ' + esc(String(h.last_err).slice(0, 60)) + '</span>' : ''}</div>`
+      : '';
     return `<div class="card prof ${sb.enabled ? '' : 'disabled'}" data-sub="${esc(sb.name)}">
       <div class="prof-head"><span class="dot ${sb.enabled ? 'on' : ''}"></span><b>${esc(sb.name)}</b>${repo ? '<span class="badge acc">节点仓库</span>' : ''}<span class="badge ${sb.enabled ? 'on' : ''}">${sb.enabled ? '启用' : '停用'}</span>
         <span style="margin-left:auto"><button class="switch ${sb.enabled ? 'on' : ''}" data-act="subtoggle" data-name="${esc(sb.name)}" data-on="${sb.enabled ? '0' : '1'}"></button></span></div>
       <div class="prof-url">${esc(sb.url)}</div>
       <div class="prof-meta"><span>节点 <b>${sb.count || 0}</b></span><span>更新 ${esc(sb.cached || '—')}</span><span>通道 ${esc(sb.via || '—')}</span></div>
+      ${healthLine}
       ${userinfoHtml(sb.userinfo)}
-      <div class="prof-foot"><button class="btn sm" data-act="subupdate-one" data-name="${esc(sb.name)}">更新</button><button class="btn sm" data-act="copy" data-copy="${esc(sb.url)}">复制链接</button>${repo ? '' : '<button class="btn sm" data-act="subadd-open" data-name="' + esc(sb.name) + '" data-url="' + esc(sb.url) + '">编辑</button>'}<button class="btn sm danger" data-act="subrm" data-name="${esc(sb.name)}">删除</button></div>
+      <div class="prof-foot"><button class="btn sm" data-act="subupdate-one" data-name="${esc(sb.name)}">更新</button>${sb.auto_disabled ? `<button class="btn sm primary" data-act="subtoggle" data-name="${esc(sb.name)}" data-on="1">重新启用</button>` : ''}<button class="btn sm" data-act="copy" data-copy="${esc(sb.url)}">复制链接</button>${repo ? '' : '<button class="btn sm" data-act="subadd-open" data-name="' + esc(sb.name) + '" data-url="' + esc(sb.url) + '">编辑</button>'}<button class="btn sm danger" data-act="subrm" data-name="${esc(sb.name)}">删除</button></div>
     </div>`;
   }).join('');
 }
