@@ -22,7 +22,7 @@ IP 一变就拒绝 VM lease（界面显示 You don't have access yet）。
 """
 import os, sys, json, time, shutil, datetime, subprocess, urllib.request, urllib.parse
 
-RUN = r'D:\开发\成品仓库\系统工具\aiproxy\run'
+RUN = r'D:\app\aiproxy\run'
 CN = os.path.join(RUN, 'custom_nodes.json')
 HOSTED = os.path.join(RUN, 'urnetwork_hosted.json')
 STATE = os.path.join(RUN, 'urnetwork.json')

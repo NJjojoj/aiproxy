@@ -14,7 +14,7 @@
 """
 import os, sys, json, time, shutil, winreg, urllib.request, datetime
 
-RUN = r'D:\开发\成品仓库\系统工具\aiproxy\run'
+RUN = r'D:\app\aiproxy\run'
 CN = os.path.join(RUN, 'custom_nodes.json')
 API = 'http://127.0.0.1:7899'
 NAME = '🏠 US Comcast Houston 住宅 (Residential VPN)'
