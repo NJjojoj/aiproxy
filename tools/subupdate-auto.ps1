@@ -11,7 +11,7 @@
 #   4. secret 从 run\config.json 读（与 mihomo 控制器同源），用 ReadAllText+UTF8 显式解码，
 #      避免 PowerShell 5.1 默认 ANSI 读取导致 JSON 解析失败。
 $ErrorActionPreference = 'SilentlyContinue'
-$root = 'D:\开发\成品仓库\系统工具\aiproxy'
+$root = 'D:\app\aiproxy'
 $cfgPath = Join-Path $root 'run\config.json'
 $logPath = Join-Path $root 'logs\subupd.log'
 $utf8 = New-Object System.Text.UTF8Encoding $false

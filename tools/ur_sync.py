@@ -10,7 +10,7 @@
 """
 import os, sys, json, time, shutil, datetime, urllib.request
 
-RUN = r'D:\开发\成品仓库\系统工具\aiproxy\run'
+RUN = r'D:\app\aiproxy\run'
 CN = os.path.join(RUN, 'custom_nodes.json')
 HOSTED = os.path.join(RUN, 'urnetwork_hosted.json')
 API = 'http://127.0.0.1:7899'
