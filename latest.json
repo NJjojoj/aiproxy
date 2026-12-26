@@ -1,9 +1,9 @@
 {
-  "version": "1.1.14",
-  "asset": "aiproxy-1.1.14-win-x64.zip",
-  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.14-win-x64.zip",
-  "sha256": "db9171350ba013d2d72f2522f9b95f2f95323be82e1c6c311aea1fdcca33a9cc",
-  "size": 34618605,
-  "time": "2026-12-25 20:09:18",
-  "notes": "V1.1.14：优选提速与监控 + 首页集中化——候选筛查改轻量验证（全部检查项一次并发、失败不串行补测、不探外网组出口、不跑 claude.ai 指纹重探，完整验证留给最终入选节点），出口 IP 归属加 10 分钟缓存并改多源并发取首个结果（冷缓存 9.7s→0.5s），首次优选实测 54s（原 1.5–2 分钟）；外网组新增 IP 敏感站验证（Reddit / X / Netflix / Spotify，非 core 只计分）、地区偏好（默认 US/JP/SG/TW/HK，可配 global_region_prefer）与敏感站通过项优先排序；协议白名单收紧为排除 http/socks5；新增每日统计（按来源/地区存活数、AI 通过数、外网敏感站通过数，写 run/stats.json 保留 14 天）与阈值告警（US 存活 <10、AI 通过 <2、外网敏感站通过 <2）；首页按 Clash Verge 风格集中为一屏：主卡（AI 固定节点 + 已锁地区 + 速率 + 曲线 + 模式/启停）、外网组与今日统计、网站测试、IP 信息、快速开关 + DNS、接入方式，去掉内核/系统信息独立卡（并入接入方式标题行）。本版同时保留 1.1.13 的进池门槛（连续 2 轮存活才进验证池）与订阅源收口（GitHub精选聚合单源）。"
+  "version": "1.1.15",
+  "asset": "aiproxy-1.1.15-win-x64.zip",
+  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.15-win-x64.zip",
+  "sha256": "a7a0ea66d812102125178d176a9d9bd12803df16adabff3e5fe8dd6f4f3eec80",
+  "size": 34618974,
+  "time": "2026-12-26 08:45:23",
+  "notes": "V1.1.15：自建节点面板修复 + 一键清死节点——修复自建节点全部误显示为死节点的问题（自建节点在内核里走顶层 proxies，面板读存活时误用会跳过内置组的节点清单，改为直接查内核全量代理表，存活与延迟显示恢复真实值）；自建节点卡新增「清死节点」按钮，一键删除当前延迟测速未通过（内核 url-test 无回包）的自建节点，内核未在跑或未加载进内核的不动，清完自动热重载。 # 更新日志 > 发版时在顶部新增 `## <版本号>` 小节；`aiproxy.py pack` 会把当前 `VERSION` 对应小节写入 `latest.json` 的 `notes`。"
 }
