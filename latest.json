@@ -1,9 +1,9 @@
 {
-  "version": "1.1.15",
-  "asset": "aiproxy-1.1.15-win-x64.zip",
-  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.15-win-x64.zip",
-  "sha256": "a7a0ea66d812102125178d176a9d9bd12803df16adabff3e5fe8dd6f4f3eec80",
-  "size": 34618974,
-  "time": "2026-12-26 08:45:23",
-  "notes": "V1.1.15：自建节点面板修复 + 一键清死节点——修复自建节点全部误显示为死节点的问题（自建节点在内核里走顶层 proxies，面板读存活时误用会跳过内置组的节点清单，改为直接查内核全量代理表，存活与延迟显示恢复真实值）；自建节点卡新增「清死节点」按钮，一键删除当前延迟测速未通过（内核 url-test 无回包）的自建节点，内核未在跑或未加载进内核的不动，清完自动热重载。 # 更新日志 > 发版时在顶部新增 `## <版本号>` 小节；`aiproxy.py pack` 会把当前 `VERSION` 对应小节写入 `latest.json` 的 `notes`。"
+  "version": "1.1.16",
+  "asset": "aiproxy-1.1.16-win-x64.zip",
+  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.16-win-x64.zip",
+  "sha256": "163b9b66b2b5616e1e959ceb7d1aa31e00cf7dbfe7643c5a46113113ecc0b8d5",
+  "size": 34619829,
+  "time": "2026-12-26 08:54:10",
+  "notes": "V1.1.16：阈值告警防陈旧——「US 存活 <10」改为实时口径，直接数内核当前存活的 US 节点，不再读按天统计（此前统计停在凌晨旧值时告警会一直挂着不放）；「AI 端点通过」「外网敏感站通过」仍按每日统计，但统计超过 2 小时未更新就不再告警，等下一轮优选刷新后再评。池子枯时照常告警，恢复后告警立即消失，不再出现「池子已恢复、告警还挂着」。"
 }
