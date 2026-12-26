@@ -77,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.16'
-VERSION_LABEL = 'V1.1.16 正式版'
+VERSION = '1.1.17'
+VERSION_LABEL = 'V1.1.17 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -171,6 +171,15 @@ SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
 REPO_SUBS = [
     {'name': 'GitHub精选', 'url': SUB_REPO_RAW + 'clash-verified.yaml', 'enabled': True},
 ]
+# 已废弃的内置默认订阅源（1.1.13 起不再默认挂载）：老配置里若仍留着与旧默认完全一致的条目，
+# 加载配置时自动移除，避免继续重复拉取/测速。只按「名称 + URL」精确匹配，用户改过 URL 或自建的源一律保留。
+DEPRECATED_SUBS = [
+    {'name': '本地台湾节点', 'url': 'file:tw_nodes.yaml'},
+]
+# 订阅源健康与自动降级（1.1.17）：连续 SUB_FAIL_LIMIT 轮更新失败（拉取失败 / 内容损坏 / 0 节点）的源
+# 自动禁用，避免每轮更新都白等超时；控制台可一键重新启用（重新启用会清零失败计数）。
+SUB_FAIL_LIMIT = 3
+
 # 节点名含这些地区码就不进 AI 池（Google/OpenAI/Anthropic 对香港出口返回 400 User location is not supported）
 REGION_PAT = {
     'HK': r'\bHK\b|香港|Hong\s*Kong|🇭🇰',
@@ -184,6 +193,8 @@ DEFAULTS = {
     'test_timeout': 5000,      # 延迟测速超时（毫秒）：为 0/缺省时用此值；组件给显式 timeout 时以参数为准
     'speed_url': 'https://dl.google.com/android/repository/repository2-3.xml',   # 下载测速目标（可换任意可下载 URL）
     'subs': [dict(s) for s in REPO_SUBS],   # [{'name':..., 'url': 'file:...' | 'https://...', 'enabled': true, 'userinfo': {upload,download,total,expire}}]
+    'dedupe_subs': True,                   # 跨订阅去重：按 subs 顺序先到先得，后面的源只保留前面没有的 (type, server, port)
+    'sub_auto_disable': True,              # 订阅源连续 SUB_FAIL_LIMIT 轮更新失败/0 节点自动禁用（控制台可重新启用）
     'exclude_types': ['http', 'socks5'],
     'exclude_regions': ['HK'],
     # AI 组出口地区硬锁（2026-12-23 主人定：AI 组出口固定美国，不许漂到其它国家）。
@@ -388,6 +399,17 @@ def cfg():
         if not merged.get('subs'):
             merged['subs'] = [dict(s) for s in REPO_SUBS]
         else:
+            # 迁移（1.1.17）：移除已废弃的内置默认源（名称 + URL 精确匹配；用户改过/自建的源不动），幂等
+            kept, removed = [], []
+            for s in merged['subs']:
+                if any(s.get('name') == d['name'] and s.get('url') == d['url'] for d in DEPRECATED_SUBS):
+                    removed.append(s.get('name'))
+                else:
+                    kept.append(s)
+            if removed:
+                merged['subs'] = kept
+                print('[subs] 已移除废弃的内置默认订阅源：%s' % '、'.join(removed))
+                save_json(CONFIG_PATH, merged)
             # 代码新增的默认订阅源补进已有配置（不覆盖、不重排用户已有源）；同名或同 URL 视为已存在，不重复补
             have = {s.get('name') for s in merged['subs']}
             have_url = {s.get('url') for s in merged['subs']}
@@ -2649,6 +2671,44 @@ def cmd_sub_add(url, name=None):
     return cmd_sub_update([name])
 
 
+def _sub_health(s):
+    """取订阅源的 health 字典（拷贝），没有则返回空字典。"""
+    h = s.get('health')
+    return dict(h) if isinstance(h, dict) else {}
+
+
+def _sub_health_fail(s, reason, elapsed=0.0, auto_disable=True):
+    """记录一次订阅源更新失败（拉取失败 / 内容损坏 / 0 节点）；连续 SUB_FAIL_LIMIT 次自动禁用。"""
+    h = _sub_health(s)
+    h['fail_streak'] = int(h.get('fail_streak', 0)) + 1
+    h['last_err'] = reason
+    h['last_fail'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    h['elapsed'] = round(elapsed, 1)
+    s['health'] = h
+    if auto_disable and h['fail_streak'] >= SUB_FAIL_LIMIT and s.get('enabled', True):
+        s['enabled'] = False
+        s['auto_disabled'] = True
+        s['disabled_reason'] = '连续 %d 次更新失败：%s' % (h['fail_streak'], reason)
+        print('    - 连续 %d 次失败，已自动禁用（控制台可重新启用）' % h['fail_streak'])
+    return h
+
+
+def _sub_health_ok(s, count, skipped, elapsed):
+    """记录一次订阅源更新成功：清零失败计数，清掉自动禁用标记。"""
+    h = _sub_health(s)
+    h['last_ok'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    h['last_err'] = ''
+    h['fail_streak'] = 0
+    h['zero_streak'] = 0
+    h['count'] = count
+    h['dedupe_skipped'] = skipped
+    h['elapsed'] = round(elapsed, 1)
+    s['health'] = h
+    s.pop('auto_disabled', None)
+    s.pop('disabled_reason', None)
+    return h
+
+
 def cmd_sub_update(only=None):
     c = cfg()
     os.makedirs(SUBS, exist_ok=True)
@@ -2661,6 +2721,7 @@ def cmd_sub_update(only=None):
     # 规则：按 config 里 subs 的顺序先到先得，后面的源只保留前面没有的 (type, server, port)。
     gseen, gdup = set(), 0
     dedupe_on = c.get('dedupe_subs', True)
+    auto_disable = c.get('sub_auto_disable', True)
     for s in c['subs']:
         if only and s['name'] not in only:
             continue
@@ -2685,13 +2746,18 @@ def cmd_sub_update(only=None):
                 data, via, hdrs = _fetch(s['url'], timeout=25, prefer_fresh=False)
         except Exception as e:
             print('  ✗ %-20s %s' % (s['name'], e))
+            _sub_health_fail(s, str(e), time.time() - t0, auto_disable)
+            save_json(CONFIG_PATH, c)
             continue
         nodes = normalize_subscription(data)
         out = SUBS + os.sep + s['name'] + '.yaml'
+        skipped_n = 0
         if nodes is None:
             txt = data.decode('utf-8', 'replace')
             if _sub_yaml_check(txt) is False:
                 print('  ✗ %-20s 源内容 YAML 语法损坏，保留旧缓存不覆盖' % s['name'])
+                _sub_health_fail(s, '源内容 YAML 语法损坏', time.time() - t0, auto_disable)
+                save_json(CONFIG_PATH, c)
                 continue
             raw_cnt = len(re.findall(r'(?m)^\s*-?\s*[\'"]?type[\'"]?\s*:\s*[\'"]?\w+', txt))
             kind, cnt = 'clash-yaml', raw_cnt
@@ -2702,8 +2768,15 @@ def cmd_sub_update(only=None):
                 print('    - 去重后内容 YAML 异常，改用原内容写入')
                 nt, skipped, kept = (None, 0, 0)
             if nt is not None:
-                gdup += skipped
                 cnt = kept
+            if cnt == 0:
+                print('  ✗ %-20s 返回 0 个节点，保留旧缓存不覆盖' % s['name'])
+                _sub_health_fail(s, '返回 0 个节点', time.time() - t0, auto_disable)
+                save_json(CONFIG_PATH, c)
+                continue
+            if nt is not None:
+                gdup += skipped
+                skipped_n = skipped
                 with open(out, 'w', encoding='utf-8', newline='\n') as f:
                     f.write(nt)
                 print('    - 跨源重复跳过 %d 条，保留 %d 条' % (skipped, kept))
@@ -2724,6 +2797,13 @@ def cmd_sub_update(only=None):
                 uniq.append(n)
             if dedupe_on:
                 gdup += _dup
+                skipped_n = _dup
+            cnt, kind = len(uniq), 'share-links'
+            if cnt == 0:
+                print('  ✗ %-20s 返回 0 个节点，保留旧缓存不覆盖' % s['name'])
+                _sub_health_fail(s, '返回 0 个节点', time.time() - t0, auto_disable)
+                save_json(CONFIG_PATH, c)
+                continue
             names = {}
             for n in uniq:
                 base = n['name']
@@ -2733,16 +2813,17 @@ def cmd_sub_update(only=None):
                     n['name'] = '%s (%d)' % (base, k + 1)
             with open(out, 'w', encoding='utf-8') as f:
                 json.dump({'proxies': uniq}, f, ensure_ascii=False)
-            cnt, kind = len(uniq), 'share-links'
+        elapsed = time.time() - t0
         s['cached'] = time.strftime('%Y-%m-%d %H:%M:%S')
         s['count'] = cnt
         s['via'] = via
+        _sub_health_ok(s, cnt, skipped_n, elapsed)
         ui = parse_userinfo(hdrs)
         if ui:
             s['userinfo'] = ui
         save_json(CONFIG_PATH, c)
         ok_any = True
-        print('  ✓ %-20s %4d 节点  %-12s %5.1fs  通道=%s' % (s['name'], cnt, kind, time.time() - t0, via))
+        print('  ✓ %-20s %4d 节点  %-12s %5.1fs  通道=%s' % (s['name'], cnt, kind, elapsed, via))
         if ui:
             used, total = ui.get('upload', 0) + ui.get('download', 0), ui.get('total', 0)
             exp = time.strftime('%Y-%m-%d', time.localtime(ui['expire'])) if ui.get('expire') else '-'
@@ -4838,7 +4919,9 @@ def status_payload(fresh=False):
         'watchdog_ok': st.get('watch_last_ok', 0), 'watchdog_bad': st.get('bad', {}),
         'autostart': autostart_enabled(), 'theme': c.get('theme', 'system'),
         'subs': [{'name': s['name'], 'url': s['url'], 'count': s.get('count', 0), 'cached': s.get('cached', '-'),
-                  'enabled': s.get('enabled', True), 'via': s.get('via', ''), 'userinfo': s.get('userinfo') or {}} for s in c['subs']],
+                  'enabled': s.get('enabled', True), 'via': s.get('via', ''), 'userinfo': s.get('userinfo') or {},
+                  'health': s.get('health') or {}, 'auto_disabled': bool(s.get('auto_disabled')),
+                  'disabled_reason': s.get('disabled_reason', '')} for s in c['subs']],
         'rules_count': rules_count(), 'root': ROOT, 'core_version': CORE_VERSION, 'app_version': VERSION,
         'app_label': VERSION_LABEL,
         'repo': REPO, 'repo_raw': REPO_RAW, 'repo_prog': REPO_PROG, 'sub_repo': SUB_REPO_RAW,
@@ -5638,6 +5721,13 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     for s in c['subs']:
                         if s['name'] == b.get('name'):
                             s['enabled'] = bool(b.get('enabled'))
+                            if s['enabled']:
+                                # 重新启用：清掉自动禁用标记与连续失败计数，下一轮更新重新计
+                                s.pop('auto_disabled', None)
+                                s.pop('disabled_reason', None)
+                                h = s.get('health')
+                                if isinstance(h, dict):
+                                    h['fail_streak'] = 0
                     save_json(CONFIG_PATH, c)
                     if is_running():
                         return cmd_reload()

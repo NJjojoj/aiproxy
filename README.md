@@ -1,9 +1,9 @@
-# aiproxy · 私人专用 AI 专用分流代理（V1.1.14）
+# aiproxy · 私人专用 AI 专用分流代理（V1.1.17）
 
 > 给 Gemini / OpenAI / Claude / Grok / Perplexity / HuggingFace / GitHub 等国内打不开的 AI 与开发者站点走代理，**其余流量一律直连**，国内网络零影响。
 > 单文件 Python 控制器 + mihomo（Clash Meta）内核，零第三方依赖，只监听 `127.0.0.1`，默认不设系统代理、不改 DNS、不开 TUN。
 
-[![Version](https://img.shields.io/badge/version-1.1.14-blue)]()
+[![Version](https://img.shields.io/badge/version-1.1.17-blue)]()
 [![Core](https://img.shields.io/badge/mihomo-v1.19.35-green)]()
 [![License](https://img.shields.io/badge/license-personal%20use-lightgrey)](#免责声明)
 
@@ -32,6 +32,7 @@
 - **真实端点优选**：延迟测速 → Gemini / OpenAI / Anthropic / GitHub 等真实端点复验 → 吞吐测试，固定最快且真能用的节点；不只看延迟。
 - **看门狗自愈**：常驻看门狗按间隔复验当前节点，连续失败自动拉黑并重选；坏节点黑名单带 30 分钟 TTL，临时失败自动释放，不被永久拉黑。
 - **节点供给质量（1.1.13）**：优选加进池门槛——连续 2 轮延迟测速存活的节点才进真实端点验证池（达标池为空自动回退全量，冷启动不锁死），AI 组与外网组分开计数；订阅源收口为 GitHub精选聚合单源（zhuhaiuk 已并入聚合，台湾本地源实测全灭删除）。
+- **订阅源健康与自动降级（1.1.17）**：加载配置时自动移除已废弃的内置默认源（按名称 + URL 精确匹配，自建/改过的源保留）；每个订阅源记录上次成功时间、耗时、去重跳过数、连续失败次数与错误原因，拉取失败 / 内容损坏 / 0 节点时保留旧缓存不覆盖；连续 3 轮失败或 0 节点自动禁用（`sub_auto_disable` 可关），控制台订阅页展示健康状态并可一键重新启用。
 - **优选提速与监控（1.1.14）**：候选筛查改轻量验证（全部检查项一次并发、失败不串行补测、不探外网组出口、不跑 claude.ai 指纹重探），出口 IP 归属加 10 分钟缓存并改多源并发取首个结果；外网组新增 IP 敏感站验证（Reddit / X / Netflix / Spotify，只计分不否决）、地区偏好（默认 US/JP/SG/TW/HK，可配 `global_region_prefer`）与敏感站通过项优先排序；新增每日统计（按来源/地区存活数、AI 通过数、外网敏感站通过数，写 `run/stats.json` 保留 14 天）与阈值告警；首页按 Clash Verge 风格集中为一屏（主卡 + 外网组与今日统计 + 网站测试 + IP 信息 + 快速开关与 DNS + 接入方式）。
 - **地区池分组**：按国家 / 地区拆分 url-test 池，可单独锁地区池；Google / Gemini 网页统一走 AI 组。
 - **规则热重载**：`rules/` 两张域名表可在控制台编辑，`reload` 热生效，不换节点、不断连接。
