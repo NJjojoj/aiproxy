@@ -225,8 +225,8 @@ DEFAULTS = {
 }
 
 VERIFY = [
-    # 默认顺序按主人常用优先级：Muse → GitHub → 其余
-    ('Muse AI', 'https://muse.ai/'),
+    # 默认顺序按主人常用优先级：GitHub → 其余
+    # 2026-12-26：Muse AI 移出 AI 组验证目标（muse.ai 已改走外网组 PROXY，外网组验证里保留非 core 观测项）
     ('GitHub', 'https://github.com/'),
     ('ChatGPT 网页', 'https://chatgpt.com/'),
     ('Claude 网页', 'https://claude.ai/'),
@@ -346,6 +346,8 @@ GLOBAL_VERIFY = [
     ('X', 'https://x.com/', False),
     ('Netflix', 'https://www.netflix.com/', False),
     ('Spotify', 'https://www.spotify.com/', False),
+    # 2026-12-26：Muse AI 移到外网组（muse.ai 规则改 @PROXY，HK 也能连），非 core 只观测
+    ('Muse AI', 'https://muse.ai/', False),
 ]
 GLOBAL_CORE = [0, 1, 2, 3]   # 已废弃：core 项改由 config.verify_global 的 core 标志动态决定（core_indices('global')），保留仅供旧脚本引用
 SPEED_URL = 'https://dl.google.com/android/repository/repository2-3.xml'
