@@ -267,12 +267,14 @@ class StreakGateTest(unittest.TestCase):
         self.assertEqual(day.get('global_sens_pass'), 0)
 
     def test_stats_alerts_zero_us_when_scan_recorded(self):
-        ap.save_json(ap.STATS_PATH, {time.strftime('%Y-%m-%d'): {'alive_by_region': {}, 'alive_total': 5}})
-        alerts = ap.stats_alerts()
-        self.assertTrue(any('US 存活节点仅 0 个' in a for a in alerts), alerts)
-        ap.save_json(ap.STATS_PATH, {time.strftime('%Y-%m-%d'): {'alive_total': 5}})
+        # 1.1.16：US 存活告警改为实时口径（直接数内核当前存活的 US 节点），不再读每日统计
+        self._patch('all_nodes', lambda: [{'name': '🇺🇸 US Node %d' % i, 'alive': True} for i in range(10)])
         alerts = ap.stats_alerts()
         self.assertFalse(any('US 存活节点' in a for a in alerts), alerts)
+        self._patch('all_nodes', lambda: [{'name': '🇺🇸 US Node 1', 'alive': True},
+                                          {'name': '🇯🇵 JP Node 1', 'alive': True}])
+        alerts = ap.stats_alerts()
+        self.assertTrue(any('US 存活节点仅 1 个' in a for a in alerts), alerts)
 
 
 if __name__ == '__main__':
