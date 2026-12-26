@@ -77,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.15'
-VERSION_LABEL = 'V1.1.15 正式版'
+VERSION = '1.1.16'
+VERSION_LABEL = 'V1.1.16 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -1266,20 +1266,26 @@ def stats_record(**kw):
 
 
 def stats_alerts():
-    """阈值告警（方案 D3）：US 存活 <10 或 AI core 通过 <2 提示补源；外网 IP 敏感站通过 <2 也提示。"""
+    """阈值告警（方案 D3）：US 存活 <10 或 AI core 通过 <2 提示补源；外网 IP 敏感站通过 <2 也提示。
+    1.1.16 修：US 存活改实时口径——直接数内核当前存活的 US 节点，不再读按天统计（统计停在
+    凌晨旧值时告警会一直挂着不放，重启后不触发完整优选就永远不清）；AI 端点通过 / 敏感站通过
+    仍用每日统计，但统计超过 2 小时没更新就不再告警（过期数据不吓人，等下一轮优选刷新）。"""
     out = []
-    t = stats_today()
-    reg = t.get('alive_by_region')
-    if isinstance(reg, dict):
-        us = int(reg.get('US') or 0)
+    try:
+        us = sum(1 for n in all_nodes() if n.get('alive') and name_in_region(n['name'], 'US'))
         if us < 10:
             out.append('US 存活节点仅 %d 个（<10），建议补充订阅源' % us)
-    ap = t.get('ai_core_pass')
-    if isinstance(ap, int) and ap < 2:
-        out.append('AI 端点通过节点仅 %d 个（<2），AI 组可能不稳' % ap)
-    gp = t.get('global_sens_pass')
-    if isinstance(gp, int) and gp < 2:
-        out.append('外网 IP 敏感站通过节点仅 %d 个（<2），建议补充订阅源' % gp)
+    except Exception:
+        pass
+    t = stats_today()
+    upd = int(t.get('updated') or 0)
+    if upd and (time.time() - upd < 7200):
+        ap = t.get('ai_core_pass')
+        if isinstance(ap, int) and ap < 2:
+            out.append('AI 端点通过节点仅 %d 个（<2），AI 组可能不稳' % ap)
+        gp = t.get('global_sens_pass')
+        if isinstance(gp, int) and gp < 2:
+            out.append('外网 IP 敏感站通过节点仅 %d 个（<2），建议补充订阅源' % gp)
     return out
 
 
