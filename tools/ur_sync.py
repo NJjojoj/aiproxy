@@ -10,7 +10,22 @@
 """
 import os, sys, json, time, shutil, datetime, urllib.request
 
-RUN = r'D:\app\aiproxy\run'
+def _resolve_root():
+    env = os.environ.get('AIPROXY_ROOT')
+    if env:
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    cand = os.path.dirname(here)
+    if os.path.isdir(os.path.join(cand, 'run')):
+        return cand
+    for p in (r'D:\Apps\aiproxy',):
+        if os.path.isdir(os.path.join(p, 'run')):
+            return p
+    return cand
+
+
+ROOT = _resolve_root()
+RUN = os.path.join(ROOT, 'run')
 CN = os.path.join(RUN, 'custom_nodes.json')
 HOSTED = os.path.join(RUN, 'urnetwork_hosted.json')
 API = 'http://127.0.0.1:7899'
