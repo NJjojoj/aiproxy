@@ -272,3 +272,9 @@ myip.ipip.net
 
 # Sider AI 助手（sider.ai）：2026-12-25 主人反馈直连打不开（DNS 被污染到 63.176.x 超时），走 AI 组
 sider.ai
+
+# Discord（2026-12-27 主人定）：走台湾池 AI-TW（url-test 自动选最快 TW 节点），不再走外网组固定节点
+@AI-TW discord.com
+@AI-TW discordapp.com
+@AI-TW discordapp.net
+@AI-TW discord.gg
