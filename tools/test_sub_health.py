@@ -213,7 +213,7 @@ class SubHealthTest(unittest.TestCase):
             "  alpn:\n"
             "  - h3\n"
         )
-        gseen = {('vless', '2.2.2.2', '443')}
+        gseen = {ap._node_key_of("- name: 'n2'\n  type: vless\n  server: 2.2.2.2\n  port: 443\n")}
         out, skipped, kept = ap._dedupe_conf_text(text, gseen)
         self.assertEqual(skipped, 1)
         self.assertEqual(kept, 1)
