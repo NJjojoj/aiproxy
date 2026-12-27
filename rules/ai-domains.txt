@@ -229,6 +229,8 @@ agents-anywhere.com
 
 # ---- 其他 AI 平台 ----
 agnes-ai.com
+# SenseNova 国际站（sensenova.ai / platform.sensenova.ai）—— 2026-12-27 主人要求加入，走 AI 组
+sensenova.ai
 
 # Meta Muse 个人智能体（muse.ai）—— 2026-12-26 主人定：Muse 不走 AI 组（AI 组硬锁美国），
 # 放外网通用组 PROXY，走香港节点也能连（Muse 桌面端走 HK 实测可连）。
