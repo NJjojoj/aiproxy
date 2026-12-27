@@ -238,6 +238,10 @@ sensenova.ai
 @MUSE muse.ai
 # Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同组走 MUSE
 @MUSE meta.com
+# Meta 认证相关 CDN / 静态资源（2026-12-27 补：Muse 桌面端登录页会拉这些，直连被墙时页面缺资源卡白屏）
+@MUSE meta-cdn.net
+@MUSE fbcdn.net
+@MUSE cdninstagram.com
 # Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）—— 同走 MUSE
 @MUSE metaaivm.com
 # 同名国内特赞 MuseAI（museailab.com / museai.cc / musedam.cc）：国内可达，强制直连不出境
