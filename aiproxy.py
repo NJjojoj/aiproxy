@@ -5265,7 +5265,9 @@ def cmd_release(push=True):
         if not (st.stdout or '').strip():
             print('仓库已是最新，无需提交')
             return True
-        subprocess.run(['git', '-C', work, 'add', '-A', '--sparse'], check=True, capture_output=True)
+        # 发行包被 .gitignore（aiproxy-*.zip）挡住，必须 -f 显式加入；否则远端只剩程序文件，自更新下载会 404
+        subprocess.run(['git', '-C', work, 'add', '--sparse', '--', 'aiproxy.py', 'README.md', 'CHANGELOG.md', 'package.json', 'latest.json'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', work, 'add', '-f', '--sparse', '--', 'aiproxy-%s-win-x64.zip' % VERSION], check=True, capture_output=True)
         subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace')
         p = subprocess.run(['git', '-C', work, 'push', 'origin', 'main'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
         if p.returncode != 0:
