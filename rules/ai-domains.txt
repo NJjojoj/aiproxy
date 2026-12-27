@@ -229,8 +229,11 @@ agents-anywhere.com
 
 # ---- 其他 AI 平台 ----
 agnes-ai.com
-# SenseNova 国际站（sensenova.ai / platform.sensenova.ai）—— 2026-12-27 主人要求加入，走 AI 组
+# SenseNova（2026-12-27）：国内用国际站的 API——国际站域名走 AI 组（出境才能访问），
+# 国内域名（api.sensenova.cn / *.sensecore.cn）2026-12-27 实测直连可达，强制直连不绕路。
 sensenova.ai
+@DIRECT sensenova.cn
+@DIRECT sensecore.cn
 
 # Meta Muse 个人智能体（muse.ai）—— 2026-12-26 主人定：Muse 不走 AI 组（AI 组硬锁美国）。
 # 2026-12-27：主人在国内，Muse 走香港可连——改走 MUSE 专用组（HK 节点 url-test，自动选最可用、挂了自换，
