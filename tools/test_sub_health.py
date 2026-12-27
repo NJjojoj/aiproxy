@@ -188,6 +188,13 @@ class SubHealthTest(unittest.TestCase):
         with io.open(cache, 'r', encoding='utf-8') as f:
             self.assertEqual(f.read(), GOOD_YAML)
 
+    def test_node_key_distinguishes_same_server_port_credentials(self):
+        # 2026-12-27 回归：同 server:port 不同密码/sni 的 hysteria 节点是不同节点，不能被去重误删
+        a = "  type: hysteria2\n  server: 1.2.3.4\n  port: 443\n  password: aaa\n  sni: x\n"
+        b = "  type: hysteria2\n  server: 1.2.3.4\n  port: 443\n  password: bbb\n  sni: x\n"
+        self.assertNotEqual(ap._node_key_of(a), ap._node_key_of(b))
+        self.assertIn('aaa', ap._node_key_of(a))
+
     def test_dedupe_conf_text_alpn_list_not_split(self):
         # 2026-12-27 回归：节点内 alpn: - h3 列表项曾被 _ITEM 误当节点起点，去重后 YAML 损坏
         text = (
