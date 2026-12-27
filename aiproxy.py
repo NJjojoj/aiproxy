@@ -2342,7 +2342,7 @@ def _node_key_of(block):
 
 
 _TOP_KEY = re.compile(r"^['\"]?[A-Za-z_][\w-]*['\"]?\s*:")
-_ITEM = re.compile(r'^\s*-\s')
+_ITEM = re.compile(r"^\s*-\s+(?:['\"]?[A-Za-z_][\w-]*['\"]?\s*:|\{)")
 
 
 def _dedupe_conf_text(text, gseen):

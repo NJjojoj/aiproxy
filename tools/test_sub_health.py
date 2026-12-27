@@ -188,6 +188,38 @@ class SubHealthTest(unittest.TestCase):
         with io.open(cache, 'r', encoding='utf-8') as f:
             self.assertEqual(f.read(), GOOD_YAML)
 
+    def test_dedupe_conf_text_alpn_list_not_split(self):
+        # 2026-12-27 回归：节点内 alpn: - h3 列表项曾被 _ITEM 误当节点起点，去重后 YAML 损坏
+        text = (
+            "proxies:\n"
+            "- name: 'n1'\n"
+            "  type: vless\n"
+            "  server: 1.1.1.1\n"
+            "  port: 443\n"
+            "  alpn:\n"
+            "  - h3\n"
+            "  - h2\n"
+            "- name: 'n2'\n"
+            "  type: vless\n"
+            "  server: 2.2.2.2\n"
+            "  port: 443\n"
+            "  alpn:\n"
+            "  - h3\n"
+        )
+        gseen = {('vless', '2.2.2.2', '443')}
+        out, skipped, kept = ap._dedupe_conf_text(text, gseen)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(kept, 1)
+        self.assertIn('- h2', out)
+        self.assertNotIn('2.2.2.2', out)
+        try:
+            import yaml
+        except Exception:
+            return
+        d = yaml.safe_load(out)
+        self.assertEqual(len(d['proxies']), 1)
+        self.assertEqual(d['proxies'][0]['alpn'], ['h3', 'h2'])
+
     def test_three_failures_auto_disable_source(self):
         self._write_cfg([{'name': 'src', 'url': 'https://example.invalid/src.yaml', 'enabled': True}])
 
