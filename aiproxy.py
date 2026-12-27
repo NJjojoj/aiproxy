@@ -77,8 +77,8 @@ CORE_URL = 'https://github.com/MetaCubeX/mihomo/releases/download/%s/%s' % (CORE
 GEO_SITE_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat'
 MIRRORS = ['https://gh-proxy.com/', 'https://hk.gh-proxy.com/']
 
-VERSION = '1.1.17'
-VERSION_LABEL = 'V1.1.17 正式版'
+VERSION = '1.1.18'
+VERSION_LABEL = 'V1.1.18 正式版'
 
 # fake-ip 默认白名单（whitelist 模式：只有列在这里的域名拿 198.18.x.x，其余一律真实解析）
 # 选取标准：中国大陆 / 港澳不在官方支持名单，且登录·注册阶段会核对出口地区或域名解析的 AI 站。
@@ -4933,6 +4933,10 @@ def status_payload(fresh=False):
         'watch_interval': int(c.get('watch_interval', 300)),
         'stats_today': stats_today(), 'alerts': stats_alerts(),
         'watchdog_ok': st.get('watch_last_ok', 0), 'watchdog_bad': st.get('bad', {}),
+        'watch_recheck': WATCH_RECHECK,
+        'breaker': {'enabled': bool(c.get('breaker', True)), 'trips': _BREAKER['trips'],
+                    'last_trip': int(_BREAKER['last_trip']), 'last_group': _BREAKER['last_reason'],
+                    'fails': len(_BREAKER['events']), 'window': BREAKER_WINDOW},
         'autostart': autostart_enabled(), 'theme': c.get('theme', 'system'),
         'subs': [{'name': s['name'], 'url': s['url'], 'count': s.get('count', 0), 'cached': s.get('cached', '-'),
                   'enabled': s.get('enabled', True), 'via': s.get('via', ''), 'userinfo': s.get('userinfo') or {},
@@ -5814,6 +5818,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if k in b and b[k] != c.get(k):
                         c[k] = b[k]
                         changed.append(k)
+                if 'breaker' in b:
+                    ob = bool(c.get('breaker', True))
+                    c['breaker'] = bool(b['breaker'])
+                    if c['breaker'] != ob:
+                        changed.append('breaker')
                 if 'test_timeout' in b:
                     try:
                         ntt = max(1000, min(int(b['test_timeout']), 20000))
@@ -6765,6 +6774,154 @@ def _failover_to_backup(group='ai', verbose=True):
     return False
 
 
+# ---------------------------------------------------------------- 熔断：真实流量失败快速切换
+# 2026-12-27 实测：固定节点失联后，内核日志每分钟 100–200 条「[TCP] dial AI ... context deadline exceeded」，
+# 而看门狗每 300 秒一轮、要连续 2 轮失败才切换 —— 这 10 分钟里每个 AI 请求都要先等满拨号超时才失败，
+# 用户感受就是「代理很卡」。熔断线程只增量读内核日志：窗口内拨号失败的条数与涉及的目标站点数同时达标，
+# 先经本机端口复核一次（有回包就不切），再走与看门狗相同的切换路径，把断流时间从分钟级压到十几秒。
+# 纯函数 breaker_parse / breaker_should_trip / _tail_read / _watch_next_nap 由 tools/test_breaker.py 离线单测覆盖。
+BREAKER_STEP = 2             # 秒；扫描内核日志增量的间隔
+BREAKER_WINDOW = 30          # 秒；拨号失败统计窗口
+BREAKER_MIN_FAILS = 6        # 窗口内至少多少条拨号失败
+BREAKER_MIN_HOSTS = 3        # 且至少涉及多少个不同目标站点（单个站点自己挂了不算节点故障）
+BREAKER_COOLDOWN = 120       # 秒；两次熔断切换的最短间隔，防抖
+WATCH_RECHECK = 20           # 秒；看门狗 AI 组第 1 次失败后提前复查的间隔（第 2 次失败即可切换）
+_BREAKER = {'pos': 0, 'events': [], 'trips': 0, 'last_trip': 0.0, 'last_reason': ''}
+_BREAKER_DIAL_RE = re.compile(r'level=warning msg="\[TCP\] dial (\S+) \(match [^)]*\) \S+ --> (.+?):\d+ error: (.*)"\s*$')
+# 只统计「节点侧拨不通」类错误；「connection rejected」（规则/解析类拒绝）不代表节点故障，不计入
+_BREAKER_ERR_RE = re.compile(r'deadline|i/o timeout|connection refused|reset by peer|no route|network is unreachable|EOF|broken pipe', re.I)
+
+
+def breaker_parse(line):
+    """解析一行内核日志：受监控组（AI / 外网组）的节点拨号失败返回 (组, 目标主机)，否则返回 None。"""
+    m = _BREAKER_DIAL_RE.search(line)
+    if not m:
+        return None
+    grp = {GROUP: 'ai', GROUP_G: 'global'}.get(m.group(1))
+    if not grp or not _BREAKER_ERR_RE.search(m.group(3)):
+        return None
+    return grp, m.group(2).strip('[]')
+
+
+def breaker_should_trip(events, now=None, window=BREAKER_WINDOW, min_fails=BREAKER_MIN_FAILS,
+                        min_hosts=BREAKER_MIN_HOSTS, group='ai'):
+    """events 元素形如 (时间戳, 组, 目标主机)。窗口内该组的失败条数与不同目标站点数同时达标才返回 True。"""
+    now = time.time() if now is None else now
+    recent = [h for t, g, h in events if g == group and now - t <= window]
+    return len(recent) >= min_fails and len(set(recent)) >= min_hosts
+
+
+def _tail_read(path, st):
+    """从 st['pos'] 起增量读文件新内容并推进读位。文件被轮转/截断（变小）时从头重读；
+    末尾不足一行的残片不推进读位，留给下一次读完再解析。纯文件操作，不碰内核。"""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        st['pos'] = 0
+        return ''
+    if size < st['pos']:
+        st['pos'] = 0
+    if size == st['pos']:
+        return ''
+    with open(path, 'rb') as f:
+        f.seek(st['pos'])
+        data = f.read(size - st['pos'])
+    cut = data.rfind(b'\n')
+    if cut < 0:
+        return ''
+    st['pos'] += cut + 1
+    return data[:cut + 1].decode('utf-8', 'replace')
+
+
+def _watch_next_nap(fails, interval, recheck=None):
+    """看门狗下一轮的等待秒数：AI 组刚失败 1 次时不等整轮间隔，提前复查一次，第 2 次失败即可切换。"""
+    recheck = WATCH_RECHECK if recheck is None else recheck
+    return min(interval, recheck) if fails == 1 else interval
+
+
+def _recover_group(group, clear_pinned=False, verbose=True, tag='看门狗'):
+    """节点切换的唯一入口（看门狗与熔断共用）：固定节点拉黑（或清除）→ 备用池秒切 → 备用全灭才整轮优选。
+    调用方必须已持有 _busy 锁，并在 finally 里 _free()。"""
+    st = state()
+    key_pinned = 'pinned' if group == 'ai' else 'global_pinned'
+    key_bad = 'bad' if group == 'ai' else 'bad_global'
+    pinned = st.get(key_pinned) or ''
+    if clear_pinned:
+        st[key_pinned] = ''
+    elif pinned:
+        # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
+        st.setdefault(key_bad, {})[pinned] = int(time.time())
+    save_state()
+    # 备用池秒切：备用里还有验证过的节点就先切备用（秒级），全灭才整轮优选
+    if _failover_to_backup(group, verbose=verbose):
+        return True
+    print('[%s] %s备用节点不可用，重新优选节点…' % (tag, 'AI 组' if group == 'ai' else '外网组'))
+    if group == 'ai':
+        pick_best(verbose=verbose)
+    else:
+        pick_global(verbose=verbose)
+    return True
+
+
+def _breaker_confirm_up(group):
+    """熔断前复核：经本机代理端口再打一次判定端点，拿到任意状态码即视为节点仍通（避免误切）。"""
+    try:
+        if group == 'ai':
+            url = cfg().get('test_url') or 'https://www.gstatic.com/generate_204'
+        else:
+            tg = verify_targets('global')
+            url = tg[0][1] if tg else 'https://www.google.com/generate_204'
+        code, _ = http_code(opener_proxy(), url, 10)
+    except Exception:
+        return False
+    return bool(code)
+
+
+def _breaker_loop(step=None, verbose=True):
+    """熔断守护线程：每 BREAKER_STEP 秒增量读内核日志，按窗口统计 AI 组 / 外网组的节点拨号失败。
+    达标且不在冷却期、没有别的长操作在跑 → 复核仍不通 → 立即切换节点。内核未运行或日志级别为 silent 时静默。"""
+    step = step or BREAKER_STEP
+    while True:
+        time.sleep(step)
+        try:
+            c = cfg()
+            off = (not c.get('breaker', True)) or c.get('log_level', 'info') == 'silent' or not is_running()
+            if off:
+                _BREAKER['events'] = []
+                _tail_read(LOG_PATH, _BREAKER)   # 仍然推进读位：内核停过再启动后不补读旧日志
+                continue
+            now = time.time()
+            for line in _tail_read(LOG_PATH, _BREAKER).splitlines():
+                ev = breaker_parse(line)
+                if ev:
+                    _BREAKER['events'].append((now,) + ev)
+            ev = _BREAKER['events']
+            cut = now - BREAKER_WINDOW
+            while ev and ev[0][0] < cut:
+                ev.pop(0)
+            if now - _BREAKER['last_trip'] < BREAKER_COOLDOWN or BUSY['op']:
+                continue
+            trip = next((g for g in ('ai', 'global') if breaker_should_trip(ev, now, group=g)), '')
+            if not trip or not _busy('breaker'):
+                continue
+            try:
+                ev[:] = []      # 无论复核结果如何都清空本轮证据：复核请求本身也会产生失败日志
+                if _breaker_confirm_up(trip):
+                    if verbose:
+                        print('[熔断] %s 组短时间内多次拨号失败，但复核已有回包，不切换' % ('AI' if trip == 'ai' else '外网'))
+                    continue
+                _BREAKER['trips'] += 1
+                _BREAKER['last_trip'] = now
+                _BREAKER['last_reason'] = trip
+                print('[熔断] %s 组 %d 秒内拨号连续失败且复核不通，立即切换节点' % ('AI' if trip == 'ai' else '外网', BREAKER_WINDOW))
+                _recover_group(trip, verbose=verbose, tag='熔断')
+            finally:
+                _free()
+        except Exception as e:
+            if verbose:
+                print('[熔断] 异常：', e)
+
+
 def watchdog(interval=None, verbose=True):
     """后台看门狗：每 interval 秒对当前固定节点做一次端点验证，连续失败就重新优选；外网组隔轮验一次。
     2026-12-24 修两点：一是原先 AI 轻探测成功就 continue，外网组隔轮验证永远轮不到（watch_global_ok 长期停更）；
@@ -6773,10 +6930,12 @@ def watchdog(interval=None, verbose=True):
     fails = 0
     gfails = 0
     rounds = 0
+    nap = interval
     while True:
-        time.sleep(interval)
+        time.sleep(nap)
         try:
             interval = int(cfg().get('watch_interval', 300)) or 300
+            nap = interval
             if not is_running() or BUSY['op']:
                 continue
             rounds += 1
@@ -6887,23 +7046,13 @@ def watchdog(interval=None, verbose=True):
                                 '  '.join('%s=%s' % (checks_ai[i][0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai),
                                 ('  ← Claude ' + cnote) if cnote else '',
                                 '  （连续两次将自动重选）' if fails >= 2 else ''))
+            # AI 组刚失败 1 次：不等下一整轮，WATCH_RECHECK 秒后提前复查；第 2 次失败即可切换
+            nap = _watch_next_nap(fails, interval)
             if (repin_ai or exit_bad or fails >= 2) and _busy('watchdog'):
                 try:
-                    st = state()
-                    pinned = st.get('pinned') or ''
-                    if repin_ai:
-                        st['pinned'] = ''
-                    elif pinned:
-                        # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
-                        st['bad'][pinned] = int(time.time())
-                    save_state()
-                    # C2 备用池秒切：备用里还有验证过的节点就先切备用（秒级），全灭才整轮优选
-                    if _failover_to_backup('ai', verbose=verbose):
-                        fails = 0
-                    else:
-                        print('[看门狗] 备用节点不可用，重新优选节点…')
-                        pick_best(verbose=verbose)
-                        fails = 0
+                    _recover_group('ai', clear_pinned=repin_ai, verbose=verbose, tag='看门狗')
+                    fails = 0
+                    nap = interval
                 finally:
                     _free()
 
@@ -6937,17 +7086,8 @@ def watchdog(interval=None, verbose=True):
                               '  '.join('%s=%s' % (tv_g[i][0], gres.get(tv_g[i][0], (0, 0))[0]) for i in core_indices('global', tv_g))))
                     if gfails >= 2 and _busy('watchdog'):
                         try:
-                            st = state()
-                            if st.get('global_pinned'):
-                                st.setdefault('bad_global', {})[st['global_pinned']] = int(time.time())
-                            save_state()
-                            # C2 备用池秒切：外网组同样先试备用，全灭才整轮重选
-                            if _failover_to_backup('global', verbose=verbose):
-                                gfails = 0
-                            else:
-                                print('[看门狗] 外网组备用节点不可用，重新优选外网组节点…')
-                                pick_global(verbose=verbose)
-                                gfails = 0
+                            _recover_group('global', verbose=verbose, tag='看门狗')
+                            gfails = 0
                         finally:
                             _free()
         except Exception as e:
@@ -7384,6 +7524,8 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
     print('控制台：%s   （界面右上角 — 最小化到托盘 / ✕ 关闭可选退出；托盘右键可退出程序并停代理）' % url)
     print('看门狗：每 %d 秒验证一次当前节点，连续 2 次失败自动重选' % int(c.get('watch_interval', 300)))
     threading.Thread(target=watchdog, daemon=True).start()
+    # 熔断守护：内核日志里拨号失败密集时十几秒内切换节点，不再等看门狗两轮
+    threading.Thread(target=_breaker_loop, daemon=True).start()
     # 内核自愈守护：内核意外退出 30s 内自动拉起（用户手动 stop 不受影响）
     threading.Thread(target=_core_watchdog, daemon=True).start()
     # 窗口守护：控制台窗口关闭 3s 后退出控制台进程（内核继续运行）——与启动提示一致
