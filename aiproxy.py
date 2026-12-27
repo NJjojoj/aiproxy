@@ -6810,8 +6810,14 @@ def log_time(line, now=None):
     m = _LOG_TIME_RE.match(line)
     if not m:
         return None
+    s = m.group(1).replace('Z', '+00:00')
+    # mihomo 会输出纳秒级小数秒（9 位），Python 3.9/3.10 的 fromisoformat 只认 3/6 位：截到 6 位再解析
+    dot = s.find('.')
+    tz = s.find('+', dot) if dot >= 0 else -1
+    if dot >= 0 and tz > dot and tz - dot > 7:
+        s = s[:dot + 7] + s[tz:]
     try:
-        d = datetime.datetime.fromisoformat(m.group(1).replace('Z', '+00:00'))
+        d = datetime.datetime.fromisoformat(s)
     except ValueError:
         return None
     if d.tzinfo is None:
