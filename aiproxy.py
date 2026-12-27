@@ -106,6 +106,7 @@ GROUP_FB = 'FALLBACK'
 GROUP_G = 'PROXY'              # 外网通用组（Google 搜索 / YouTube / GitHub / X / Reddit / Telegram …）
 GROUP_G_AUTO = 'PROXY-AUTO'
 GROUP_G_FB = 'PROXY-FALLBACK'
+GROUP_MUSE = 'MUSE'            # Muse 专用组（2026-12-27）：只挑香港节点 url-test 自动选最可用，无 HK 时退 PROXY-AUTO
 # 地区池：节点名里出现该地区标识就归入 AI-<CODE> 组（只对订阅里真实存在的地区建组，避免空组）
 # 用途：AI 想换国家时手动挑（地区池随订阅实况动态建组）
 AI_POOLS = [
@@ -3252,7 +3253,9 @@ def build_rules():
     if rs.get('ai', True):
         if not os.path.exists(RULES_PATH):
             write_default_rules()
-        known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, 'DIRECT', 'REJECT'}
+        known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_MUSE, 'DIRECT', 'REJECT'}
+        _hk_pat = next((p for code_, _label, p in AI_POOLS if code_ == 'HK'), None)
+        hk_ok = bool(_hk_pat) and any(re.search(_hk_pat, str(nm), re.I) for nm in sub_node_names())
 
         def _read_rules(rp):
             if not os.path.exists(rp):
@@ -3280,6 +3283,9 @@ def build_rules():
                 if g not in known and not g.startswith('AI-'):
                     print('[rules] 未知策略组 %r（域名 %s）→ 回落 %s' % (g, d, GROUP))
                     g = GROUP
+                # @MUSE 只在订阅有 HK 节点时才建了 MUSE 组；没有 HK 节点就回落到外网组 PROXY
+                if g == GROUP_MUSE and not hk_ok:
+                    g = GROUP_G
                 rules.append('DOMAIN-SUFFIX,%s,%s' % (d, g))
             else:
                 rules.append('DOMAIN-SUFFIX,%s,%s' % (ln, GROUP))
@@ -3396,6 +3402,14 @@ def build_core_config():
          'interval': int(c.get('g_interval', 900)), 'tolerance': int(c.get('g_tolerance', 200)), 'lazy': True},
         {'name': GROUP_G_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True},
     ] + pool_groups
+    # Muse 专用组（2026-12-27，主人定）：Muse 不走 AI 组（硬锁美国），走香港节点即可连。
+    # url-test 只在香港节点里自动选最快的可用节点（filter 只作用于 use，不能再塞 PROXY-AUTO 当成员，
+    # 否则 url-test 会把非 HK 的更快节点也测进来）；节点挂了 300s 内自换。
+    # 只在订阅里真有 HK 节点时建组，没有时 build_rules 会把 @MUSE 回落到外网组 PROXY（不会出现空组）。
+    hk_pat = next((p for code_, _label, p in AI_POOLS if code_ == 'HK'), None)
+    if hk_pat and any(re.search(hk_pat, nm, re.I) for nm in names_low):
+        groups.append({'name': GROUP_MUSE, 'type': 'url-test', 'use': names, 'filter': hk_pat,
+                       'url': c['test_url'], 'interval': 300, 'tolerance': 80, 'lazy': True})
     conf = {
         'mixed-port': c['port'],
         'allow-lan': False,
