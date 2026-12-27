@@ -322,7 +322,7 @@ function geoRegionZh(cc) {
     return n && n !== cc ? n : '';
   } catch (e) { return ''; }
 }
-const GROUP_ZH = { AI: 'AI 组', PROXY: '外网组', AUTO: '自动优选', FALLBACK: '故障切换', 'PROXY-AUTO': '外网自动', 'PROXY-FALLBACK': '外网备用', DIRECT: '直连' };
+const GROUP_ZH = { AI: 'AI 组', PROXY: '外网组', MUSE: 'Muse 组', AUTO: '自动优选', FALLBACK: '故障切换', 'PROXY-AUTO': '外网自动', 'PROXY-FALLBACK': '外网备用', DIRECT: '直连' };
 function groupLabelZh(n) {
   if (GROUP_ZH[n]) return GROUP_ZH[n];
   const m = /^AI-([A-Z]{2})$/.exec(n || '');
