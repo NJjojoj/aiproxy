@@ -4,17 +4,20 @@
 由定时任务（subupdate-auto.ps1，每 6 小时）在订阅更新之后调用；也可手动运行：
     D:\\Apps\\Python313\\python.exe D:\\开发\\成品仓库\\系统工具\\aiproxy\\tools\\ur_ensure.py
 
-2026-12-22 改：AI 组钉具体美国节点 `🇺🇸 US Dallas 101ms #133`（不是 URLTest 池、不是 URnetwork hosted）——
+2026-12-22 改：AI 组钉具体美国节点（不是 URLTest 池、不是 URnetwork hosted）——
 URLTest 池的选中项会漂移，免费 hosted 出口 IP 会轮换/切 ASN，Meta Muse 桌面端只认稳定的美国出口 IP，
 IP 一变就拒绝 VM lease（界面显示 You don't have access yet）。
+2026-12-28 改：不再写死节点名，动态取 AI 组当前 pinned/选中节点；路径从环境变量或脚本位置推导。
 
 做的事：
   1. 读 run\\urnetwork.json 的 api_key，GET /network/proxies 确认 hosted proxy 还在；
-     不在（过期/被删）就用 POST /network/auth-client 重建，并把响应写回 run\\urnetwork_hosted.json
+     不在（过期/被删）就用 POST /network/auth-client 重建，并把响应写回 run\\urnetwork_hosted.json；
+     状态文件不存在时跳过 hosted 维护（记 hosted=skipped(no_state)），继续后面的 pin/探测
   2. 用 https_proxy_url 的主机名+端口（tls）生成节点，更新 run\\custom_nodes.json 里的
      「☁️ URnetwork 免费出口 (hosted)」；同时把 Residential VPN 节点端口同步到它当前的本地监听端口
   3. 有改动才备份 custom_nodes.json -> reload -> 等 busy 清空
-  4. 确认 PIN_NAME 仍在 AI 组成员里；确保 AI 组 pinned = PIN_NAME（已是则跳过；否则 POST /api/pin）；
+  4. 动态取 AI 组当前 pinned/选中节点（须在 AI 组成员里）；确保 AI 组 pinned 保持该节点
+     （已是则跳过；否则 POST /api/pin；取不到目标则跳过 pin 并记 note）；
      若系统代理被 Residential VPN 抢走，POST /api/sysproxy 交回 aiproxy
   5. 经 127.0.0.1:7898 实测 chatgpt.com/cdn-cgi/trace，要求 loc=US；瞬时失败（如 curl 35 TLS 抖动）最多重试 3 次。
      仍失败只报 FAIL 并保留当前钉的节点，绝不自动切到会轮换 IP 的 URnetwork hosted。
@@ -22,7 +25,22 @@ IP 一变就拒绝 VM lease（界面显示 You don't have access yet）。
 """
 import os, sys, json, time, shutil, datetime, subprocess, urllib.request, urllib.parse
 
-RUN = r'D:\app\aiproxy\run'
+def _resolve_root():
+    env = os.environ.get('AIPROXY_ROOT')
+    if env:
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    cand = os.path.dirname(here)
+    if os.path.isdir(os.path.join(cand, 'run')):
+        return cand
+    for p in (r'D:\Apps\aiproxy',):
+        if os.path.isdir(os.path.join(p, 'run')):
+            return p
+    return cand
+
+
+ROOT = _resolve_root()
+RUN = os.path.join(ROOT, 'run')
 CN = os.path.join(RUN, 'custom_nodes.json')
 HOSTED = os.path.join(RUN, 'urnetwork_hosted.json')
 STATE = os.path.join(RUN, 'urnetwork.json')
@@ -31,7 +49,7 @@ UR_BASE = 'https://api.bringyour.com'
 CURL = r'C:\Windows\System32\curl.exe'
 UR_NAME = '☁️ URnetwork 免费出口 (hosted)'
 RV_NAME = '🏠 US Comcast Houston 住宅 (Residential VPN)'
-PIN_NAME = '🇺🇸 US Dallas 101ms #133'   # 2026-12-22：钉具体美国节点（AI 组成员，实测出口 DFW/US，Muse 桌面端正常）
+
 
 
 def opener():
@@ -132,51 +150,76 @@ def probe_ai():
         return False, str(e)[:120]
 
 
-def ai_has_node(name):
-    """PIN_NAME 是否还在 AI 组的成员列表里；查询失败返回 None（不阻止后续 pin）。"""
+def ai_group():
+    """从内核 /proxies 读 AI 组；查询失败返回 None。"""
     try:
         cfg = json.load(open(os.path.join(RUN, 'config.json'), encoding='utf-8'))
         req = urllib.request.Request('http://127.0.0.1:9099/proxies', headers={'Authorization': 'Bearer ' + cfg.get('secret', '')})
         with opener().open(req, timeout=20) as r:
             p = json.loads(r.read().decode('utf-8', 'replace'))['proxies']
-        return name in (p.get('AI', {}).get('all') or [])
+        return p.get('AI') or {}
     except Exception:
         return None
 
 
+def resolve_pin_name(status):
+    """动态取 AI 组应钉的节点：优先 aiproxy 记录的 pinned，其次内核 AI.now；须在 AI 组成员里。"""
+    g = ai_group()
+    if g is None:
+        return None
+    members = g.get('all') or []
+    for cand in ((status or {}).get('pinned'), g.get('now')):
+        if cand and cand in members:
+            return cand
+    return None
+
+
 def main():
     notes = []
-    try:
-        h, act = ensure_hosted()
-    except Exception as e:
-        h, act = None, 'err:' + str(e)[:120]
+    if os.path.isfile(STATE):
+        try:
+            h, act = ensure_hosted()
+        except Exception as e:
+            h, act = None, 'err:' + str(e)[:120]
+    else:
+        h, act = None, 'skipped(no_state)'
     notes.append('hosted=' + act)
-    if not h:
-        print(' '.join(notes))
-        return 1
-    want = node_from_hosted(h)
-    nodes = json.load(open(CN, encoding='utf-8'))
+    nodes = None
+    if os.path.isfile(CN):
+        try:
+            nodes = json.load(open(CN, encoding='utf-8'))
+        except Exception:
+            nodes = None
     changed = False
-    cur = [n for n in nodes if n.get('name') == UR_NAME]
-    if len(cur) != 1 or cur[0] != want:
-        nodes = [n for n in nodes if n.get('name') != UR_NAME] + [want]
-        changed = True
-        notes.append('ur_node=updated')
-    else:
-        notes.append('ur_node=ok')
-    port = rv_port()
-    if port:
-        rv = [n for n in nodes if n.get('name') == RV_NAME]
-        if rv and rv[0].get('port') != port:
-            rv[0]['port'] = port
+    if h and nodes is not None:
+        want = node_from_hosted(h)
+        cur = [n for n in nodes if n.get('name') == UR_NAME]
+        if len(cur) != 1 or cur[0] != want:
+            nodes = [n for n in nodes if n.get('name') != UR_NAME] + [want]
             changed = True
-            notes.append('rv_node_port=%d' % port)
-        elif not rv:
-            notes.append('rv_node=missing')
+            notes.append('ur_node=updated')
         else:
-            notes.append('rv_node=ok')
+            notes.append('ur_node=ok')
+    elif h:
+        notes.append('ur_node=skipped(no_custom_nodes)')
     else:
-        notes.append('rv=not_listening')
+        notes.append('ur_node=skipped')
+    if nodes is not None:
+        port = rv_port()
+        if port:
+            rv = [n for n in nodes if n.get('name') == RV_NAME]
+            if rv and rv[0].get('port') != port:
+                rv[0]['port'] = port
+                changed = True
+                notes.append('rv_node_port=%d' % port)
+            elif not rv:
+                notes.append('rv_node=missing')
+            else:
+                notes.append('rv_node=ok')
+        else:
+            notes.append('rv=not_listening')
+    else:
+        notes.append('rv_node=skipped(no_custom_nodes)')
     if changed:
         bak = CN + '.bak-ensure-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
         shutil.copy2(CN, bak)
@@ -189,17 +232,16 @@ def main():
             if st == 200 and not s.get('busy'):
                 break
         notes.append('reloaded')
-    has = ai_has_node(PIN_NAME)
-    if has is False:
-        notes.append('pin_node_missing=' + PIN_NAME)
-        print(' '.join(notes))
-        return 1
     st, s = api('/api/status', timeout=20)
-    if st == 200 and s.get('pinned') == PIN_NAME:
+    status = s if st == 200 and isinstance(s, dict) else {}
+    pin_name = resolve_pin_name(status)
+    if not pin_name:
+        notes.append('pin=skipped(no_target)')
+    elif status.get('pinned') == pin_name:
         notes.append('pin=already')
     else:
         # /api/pin 同步等待出口地理探测，可能超过 60s；超时只代表等待超时，不重试
-        st, r = api('/api/pin', {'name': PIN_NAME}, timeout=150)
+        st, r = api('/api/pin', {'name': pin_name}, timeout=150)
         notes.append('pin=' + ('ok' if st == 200 else 'timeout_or_err:%s' % st))
     time.sleep(1)
     st, s = api('/api/status', timeout=20)
