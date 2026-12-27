@@ -235,17 +235,18 @@ sensenova.ai
 @DIRECT sensenova.cn
 @DIRECT sensecore.cn
 
-# Meta Muse 个人智能体（muse.ai）—— 2026-12-26 主人定：Muse 不走 AI 组（AI 组硬锁美国）。
-# 2026-12-27：主人在国内，Muse 走香港可连——改走 MUSE 专用组（HK 节点 url-test，自动选最可用、挂了自换，
-# 无 HK 节点时退 PROXY-AUTO）；不再挂外网组 PROXY 的固定节点（固定节点挂了 Muse 就断）。
+# Meta Muse 个人智能体（muse.ai）—— 2026-12-27 晚主人定：改走 AI 组。
+# 历史：2026-12-26 先走 AI 组（当时 AI 组硬锁美国）；2026-12-27 白天试过 MUSE 专用组（HK 节点 url-test），
+# 但 HK 免费节点在订阅刷新后集体失效（exclude_regions=HK 时节点名一变组就悬空），Muse 反复断连——
+# 2026-12-27 晚起 @MUSE 统一映射回 AI 组（美国节点池存活稳定），不再依赖 HK。
 @MUSE muse.ai
-# Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同组走 MUSE
+# Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同走 AI 组
 @MUSE meta.com
 # Meta 认证相关 CDN / 静态资源（2026-12-27 补：Muse 桌面端登录页会拉这些，直连被墙时页面缺资源卡白屏）
 @MUSE meta-cdn.net
 @MUSE fbcdn.net
 @MUSE cdninstagram.com
-# Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）—— 同走 MUSE
+# Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）—— 同走 AI 组
 @MUSE metaaivm.com
 # 同名国内特赞 MuseAI（museailab.com / museai.cc / musedam.cc）：国内可达，强制直连不出境
 @DIRECT museailab.com
