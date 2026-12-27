@@ -5,6 +5,7 @@
 用法：python tools/test_breaker.py
 不连内核、不改运行目录：日志用临时文件，cfg / is_running / 复核 / 切换全部 mock。
 """
+import datetime
 import importlib.util
 import os
 import sys
@@ -20,13 +21,29 @@ TMP = os.path.join(ROOT, 'run', '.test-breaker-%d' % os.getpid())
 os.makedirs(TMP, exist_ok=True)
 
 
-def _line(group, host, err='context deadline exceeded', rule='DomainSuffix/x.com'):
-    return ('time="2026-12-27T18:48:34.458857800+08:00" level=warning msg="[TCP] dial %s (match %s) '
-            '127.0.0.1:54741 --> %s:443 error: %s"\n' % (group, rule, host, err))
+def _line(group, host, err='context deadline exceeded', rule='DomainSuffix/x.com', age=0.0):
+    ts = (datetime.datetime.now() - datetime.timedelta(seconds=age)).strftime('%Y-%m-%dT%H:%M:%S.%f') + ('+08:00' if age else '')
+    return ('time="%s" level=warning msg="[TCP] dial %s (match %s) '
+            '127.0.0.1:54741 --> %s:443 error: %s"\n' % (ts, group, rule, host, err))
 
 
 class _Stop(Exception):
     pass
+
+
+class LogTimeTest(unittest.TestCase):
+    def test_offset_timestamp(self):
+        t = ap.log_time(_line('AI', 'a.com', age=5).rstrip('\n'))
+        self.assertIsNotNone(t)
+        self.assertTrue(3 <= time.time() - t <= 9)
+
+    def test_naive_is_local(self):
+        t = ap.log_time('time="2026-12-27T18:48:34" level=warning msg="x"')
+        self.assertEqual(t, datetime.datetime(2026, 12, 27, 18, 48, 34).timestamp())
+
+    def test_garbage_is_none(self):
+        self.assertIsNone(ap.log_time('time="x" level=warning msg="x"'))
+        self.assertIsNone(ap.log_time('level=warning msg="x"'))
 
 
 class BreakerParseTest(unittest.TestCase):
@@ -233,6 +250,14 @@ class BreakerLoopTest(unittest.TestCase):
         self._write([_line('AI', h) for h in ('a.com', 'b.com', 'c.com') for _ in range(2)])
         self._run()
         self.assertEqual(ap._BREAKER['trips'], 0)
+
+    def test_old_log_lines_ignored(self):
+        # 控制台重启后补读的旧日志：条数再多、站点再多也不计入当前窗口
+        self._write([_line('AI', h, age=600) for h in ('a.com', 'b.com', 'c.com') for _ in range(3)])
+        self._run()
+        self.assertEqual(ap._BREAKER['trips'], 0)
+        self.assertEqual(ap._BREAKER['events'], [])
+        self.assertEqual(self.calls, [])
         self.assertEqual(self.calls, [])
         self.assertEqual(ap._BREAKER['events'], [])   # 证据已清，不会反复复核
 

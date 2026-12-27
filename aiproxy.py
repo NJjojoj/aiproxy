@@ -26,6 +26,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
   python aiproxy.py gui              # 控制台（浏览器）+ 内核 + 节点看门狗（5 分钟一验，连续失败自动重选）
 """
 import os, sys, json, time, re, io, base64, secrets, shutil, subprocess, threading, socket
+import datetime
 import urllib.request, urllib.parse, urllib.error, http.server, hashlib, zipfile, ctypes
 import gzip, platform, zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -6787,6 +6788,7 @@ BREAKER_MIN_HOSTS = 3        # 且至少涉及多少个不同目标站点（单�
 BREAKER_COOLDOWN = 120       # 秒；两次熔断切换的最短间隔，防抖
 WATCH_RECHECK = 20           # 秒；看门狗 AI 组第 1 次失败后提前复查的间隔（第 2 次失败即可切换）
 _BREAKER = {'pos': 0, 'events': [], 'trips': 0, 'last_trip': 0.0, 'last_reason': ''}
+_LOG_TIME_RE = re.compile(r'^time="(\S+?)"')
 _BREAKER_DIAL_RE = re.compile(r'level=warning msg="\[TCP\] dial (\S+) \(match [^)]*\) \S+ --> (.+?):\d+ error: (.*)"\s*$')
 # 只统计「节点侧拨不通」类错误；「connection rejected」（规则/解析类拒绝）不代表节点故障，不计入
 _BREAKER_ERR_RE = re.compile(r'deadline|i/o timeout|connection refused|reset by peer|no route|network is unreachable|EOF|broken pipe', re.I)
@@ -6801,6 +6803,20 @@ def breaker_parse(line):
     if not grp or not _BREAKER_ERR_RE.search(m.group(3)):
         return None
     return grp, m.group(2).strip('[]')
+
+
+def log_time(line, now=None):
+    """取内核日志行自带的时间戳（epoch 秒）；没有或无法解析时返回 None，调用方按当前时间处理。"""
+    m = _LOG_TIME_RE.match(line)
+    if not m:
+        return None
+    try:
+        d = datetime.datetime.fromisoformat(m.group(1).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        return d.timestamp()        # 无时区标记按本地时间
+    return d.timestamp()
 
 
 def breaker_should_trip(events, now=None, window=BREAKER_WINDOW, min_fails=BREAKER_MIN_FAILS,
@@ -6864,17 +6880,18 @@ def _recover_group(group, clear_pinned=False, verbose=True, tag='看门狗'):
 
 
 def _breaker_confirm_up(group):
-    """熔断前复核：经本机代理端口再打一次判定端点，拿到任意状态码即视为节点仍通（避免误切）。"""
+    """熔断前复核：让内核按触发故障的那个组当前节点测一次延迟（/proxies/<组>/delay），
+    拿到延迟值即视为该组节点仍通（避免误切）。不用普通代理请求：规则可能把测试域名分到别的组。"""
     try:
         if group == 'ai':
             url = cfg().get('test_url') or 'https://www.gstatic.com/generate_204'
         else:
             tg = verify_targets('global')
             url = tg[0][1] if tg else 'https://www.google.com/generate_204'
-        code, _ = http_code(opener_proxy(), url, 10)
+        r = api('GET', '/proxies/%s/delay?url=%s&timeout=8000' % (q(GROUP if group == 'ai' else GROUP_G), q(url)), timeout=15)
     except Exception:
         return False
-    return bool(code)
+    return 'delay' in r
 
 
 def _breaker_loop(step=None, verbose=True):
@@ -6892,8 +6909,12 @@ def _breaker_loop(step=None, verbose=True):
             now = time.time()
             for line in _tail_read(LOG_PATH, _BREAKER).splitlines():
                 ev_ = breaker_parse(line)
-                if ev_:
-                    _BREAKER['events'].append((now,) + ev_)
+                if not ev_:
+                    continue
+                ts = log_time(line)
+                if ts is not None and now - ts > BREAKER_WINDOW:
+                    continue        # 日志自带时间已出窗口（控制台重启后补读的旧日志、长操作期间积压的日志）：不计
+                _BREAKER['events'].append((now if ts is None else ts,) + ev_)
             ev = _BREAKER['events']
             cut = now - BREAKER_WINDOW
             while ev and ev[0][0] < cut:
