@@ -232,13 +232,14 @@ agnes-ai.com
 # SenseNova 国际站（sensenova.ai / platform.sensenova.ai）—— 2026-12-27 主人要求加入，走 AI 组
 sensenova.ai
 
-# Meta Muse 个人智能体（muse.ai）—— 2026-12-26 主人定：Muse 不走 AI 组（AI 组硬锁美国），
-# 放外网通用组 PROXY，走香港节点也能连（Muse 桌面端走 HK 实测可连）。
-@PROXY muse.ai
-# Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同组走 PROXY
-@PROXY meta.com
-# Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）—— 同走 PROXY
-@PROXY metaaivm.com
+# Meta Muse 个人智能体（muse.ai）—— 2026-12-26 主人定：Muse 不走 AI 组（AI 组硬锁美国）。
+# 2026-12-27：主人在国内，Muse 走香港可连——改走 MUSE 专用组（HK 节点 url-test，自动选最可用、挂了自换，
+# 无 HK 节点时退 PROXY-AUTO）；不再挂外网组 PROXY 的固定节点（固定节点挂了 Muse 就断）。
+@MUSE muse.ai
+# Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同组走 MUSE
+@MUSE meta.com
+# Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）—— 同走 MUSE
+@MUSE metaaivm.com
 # 同名国内特赞 MuseAI（museailab.com / museai.cc / musedam.cc）：国内可达，强制直连不出境
 @DIRECT museailab.com
 @DIRECT museai.cc
