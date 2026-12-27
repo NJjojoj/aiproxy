@@ -231,6 +231,8 @@ VERIFY = [
     ('GitHub', 'https://github.com/'),
     ('ChatGPT 网页', 'https://chatgpt.com/'),
     ('Claude 网页', 'https://claude.ai/'),
+    # 2026-12-27：SenseNova 国际站（走 AI 组），core 参与节点判定
+    ('SenseNova', 'https://sensenova.ai/', True),
     ('Google 204', 'https://www.gstatic.com/generate_204'),
 ]
 VERIFY_CORE = [0, 1, 2]  # 已废弃：core 项改由 config.verify_ai 的 core 标志动态决定（core_indices('ai')），保留仅供旧脚本引用
