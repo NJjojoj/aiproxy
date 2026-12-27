@@ -2,8 +2,8 @@
   "version": "1.1.17",
   "asset": "aiproxy-1.1.17-win-x64.zip",
   "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.17-win-x64.zip",
-  "sha256": "15d571e0cfa064c8b137379b826c5fea909401426c8899d784f557391b300fb3",
-  "size": 34624728,
-  "time": "2026-12-27 13:26:51",
+  "sha256": "6d7c763562beec8f03146cc883ea06afdd73d4197ad14bc3d216d79e3546e63e",
+  "size": 34625896,
+  "time": "2026-12-27 17:21:31",
   "notes": "V1.1.17：订阅源管理与更新链路优化——① 配置迁移：加载配置时自动移除已废弃的内置默认源（按名称 + URL 精确匹配，只移除「本地台湾节点 / file:tw_nodes.yaml」这类旧默认，用户自建或改过 URL 的源一律保留），迁移幂等并落盘；② 每源健康记录：`cmd_sub_update` 为每个源记录 last_ok / last_err / count / dedupe_skipped / elapsed / fail_streak，拉取失败、内容损坏或返回 0 节点时保留旧缓存不覆盖并记下错误原因；③ 自动降级：连续 3 轮失败或 0 节点的源自动禁用（`sub_auto_disable` 可关），控制台订阅页显示健康状态与错误原因，可一键「重新启用」（清零失败计数）；④ 清理 subs/ 归档：删除已并入 clash-sub 聚合的 Komeiji6.yaml、oversizexl.yaml，更新 subs/README.md；⑤ 新增 tools/test_sub_health.py（10 项离线单测）。"
 }
