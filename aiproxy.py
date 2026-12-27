@@ -2329,16 +2329,21 @@ def convert_share_links(text):
 
 
 def _node_key_of(block):
-    """从订阅节点块取 (type, server, port) 作去重键；取不全返回 None。"""
-    m = re.search(r'["\']?type["\']?\s*:\s*["\']?([\w-]+)', block)
-    t = m.group(1).lower() if m else ''
-    m = re.search(r'["\']?server["\']?\s*:\s*["\']?([^"\',\s}]+)', block)
-    srv = m.group(1) if m else ''
-    m = re.search(r'["\']?port["\']?\s*:\s*["\']?(\d+)', block)
-    prt = m.group(1) if m else ''
+    """从订阅节点块取 (type, server, port, 凭证, sni, tls) 作去重键；取不全返回 None。
+    同一 server:port 上不同密码/认证/SNI/TLS 的节点是不同节点（如 hysteria 同机多配置），
+    只按 (type, server, port) 去重会把可用节点误删。"""
+    def _fld(name):
+        m = re.search(r'["\']?%s["\']?\s*:\s*["\']?([^"\',\s}]+)' % re.escape(name), block)
+        return m.group(1) if m else ''
+    t = _fld('type').lower()
+    srv = _fld('server')
+    prt = _fld('port')
     if not srv or not prt:
         return None
-    return (t, srv, prt)
+    cred = _fld('password') or _fld('uuid') or _fld('auth-str') or _fld('auth_str')
+    sni = _fld('sni') or _fld('servername')
+    tls = '1' if re.search(r'["\']?tls["\']?\s*:\s*true', block, re.I) else '0'
+    return (t, srv, prt, cred, sni, tls)
 
 
 _TOP_KEY = re.compile(r"^['\"]?[A-Za-z_][\w-]*['\"]?\s*:")
