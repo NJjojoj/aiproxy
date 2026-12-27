@@ -458,7 +458,7 @@ function dnsCheckHtml() {
 function renderHome(light) {
   const s = UI.status; const el = pg('home'); if (!s) { el.innerHTML = '<div class="empty">加载中…</div>'; return; }
   const sig = [s.running, s.pinned, s.selected, s.mode, s.busy, s.sysproxy && s.sysproxy.enabled, s.autostart, s.nodes_alive, s.nodes_total,
-    JSON.stringify(s.tun || {}), JSON.stringify(s.dns || {}), JSON.stringify(s.last_verify), JSON.stringify(s.global_verify || {}), s.watchdog_ok, s.watch_interval, s.uptime >= 60 ? Math.floor(s.uptime / 60) : 0,
+    JSON.stringify(s.tun || {}), JSON.stringify(s.dns || {}), JSON.stringify(s.last_verify), JSON.stringify(s.global_verify || {}), s.watchdog_ok, s.watch_interval, JSON.stringify(s.breaker || {}), s.uptime >= 60 ? Math.floor(s.uptime / 60) : 0,
     s.port, s.rules_count, s.core_version, s.claude_region || '', s.exit_geo || '', JSON.stringify(s.sys_info || {}),
     JSON.stringify(s.alerts || []), JSON.stringify(s.stats_today || {}), s.global_pinned || '', s.global_selected || '',
     JSON.stringify(s.ai_geo_info || {}), JSON.stringify(s.geo_info || {}), s.ai_exit_geo || '',
@@ -536,7 +536,8 @@ function renderHome(light) {
     <div class="toggle-row"><div class="t"><b>系统代理</b><span>${sp.enabled ? (sp.mine ? '已由 aiproxy 接管 → 127.0.0.1:' + s.port + '（国内仍按规则直连）' : '被其它软件占用：' + esc(sp.owner || sp.server || '') + '，未改动') : '关闭 · 浏览器 / 系统不走代理'}</span></div><button class="switch ${sp.enabled && sp.mine ? 'on' : ''}" data-act="sysproxy" data-on="${sp.enabled && sp.mine ? '0' : '1'}" title="开/关系统代理"></button></div>
     <div class="toggle-row"><div class="t"><b>TUN 模式</b><span>${s.tun && s.tun.active ? '网络层接管，全部应用免配置走代理' : (s.tun && s.tun.enabled ? '已开启，等待管理员内核加载' : '关闭。开启后浏览器 / Electron / Python 全自动走代理')}</span></div><button class="switch ${s.tun && s.tun.enabled ? 'on' : ''}" data-act="tun-toggle" data-on="${s.tun && s.tun.enabled ? '0' : '1'}" title="开/关 TUN 模式"></button>${s.tun && s.tun.enabled && !s.tun.active && !s.admin ? '<button class="btn sm" data-act="tun-elevate" title="弹出 UAC，以管理员身份重启控制台与内核">管理员重启</button>' : ''}</div>
     <div class="toggle-row"><div class="t"><b>开机自启</b><span>登录后静默启动内核与看门狗（不弹窗）</span></div><button class="switch ${s.autostart ? 'on' : ''}" data-act="autostart" data-on="${s.autostart ? '0' : '1'}"></button></div>
-    <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${fmtEvery(s.watch_interval)}验证节点，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
+    <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${fmtEvery(s.watch_interval)}验证节点，首次失败 ${s.watch_recheck || 20} 秒后复查，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
+    <div class="toggle-row"><div class="t"><b>熔断</b><span>内核日志里拨号连续失败时十几秒内切换节点，不等看门狗</span></div><button class="switch ${(s.breaker || {}).enabled ? 'on' : ''}" data-act="breaker" data-on="${(s.breaker || {}).enabled ? '0' : '1'}" title="开/关 熔断快速切换"></button><span class="pill ${(s.breaker || {}).trips ? 'on' : ''}" title="本次运行期间熔断切换次数">${(s.breaker || {}).trips ? '已切换 ' + s.breaker.trips + ' 次' : '未触发'}</span></div>
     <div class="toggle-row wide"><div class="t"><b>内核</b><span>${running ? '运行中 · 点击关闭内核' : '已停止 · 点击启动内核'}</span></div><button class="switch ${running ? 'on' : ''}" data-act="core" data-on="${running ? '0' : '1'}"></button></div>
     </div>
     <div class="dns-compact">
@@ -1155,6 +1156,7 @@ document.addEventListener('click', async e => {
   if (act === 'mode') { const r = await api('/api/mode', { mode: d.mode }); if (r.error) toast('切换失败：' + r.error, 'bad'); else { toast('已切换：' + ({ rule: '规则模式（国内直连）', global: '全局模式', direct: '直连模式' }[d.mode]), 'ok'); await tick(); } return; }
   if (act === 'sysproxy') { const r = await api('/api/sysproxy', { on: d.on === '1' }); toast(r.ok ? (d.on === '1' ? '系统代理已开启 → 127.0.0.1:' + s.port + '（规则模式国内仍直连）' : '系统代理已关闭') : '操作失败：' + JSON.stringify(r.sysproxy || {}), r.ok ? 'ok' : 'bad'); await tick(); return; }
   if (act === 'autostart') { const r = await api('/api/autostart', { on: d.on === '1' }); toast(r.msg || (r.ok ? '已更新' : '失败'), r.ok ? 'ok' : 'bad'); await tick(); return; }
+  if (act === 'breaker') { const r = await api('/api/settings', { breaker: d.on === '1' }); await tick(); toast(r && r.ok ? (d.on === '1' ? '熔断已开启' : '熔断已关闭') : '保存失败：' + ((r && r.error) || '未知'), r && r.ok ? 'ok' : 'bad'); return; }
   if (act === 'select') {
     const name = d.name, group = d.group || ''; if (!s.running) { toast('内核未运行', 'warn'); return; }
     if (name === 'DIRECT' && !group) { if (!confirm('DIRECT = AI 域名也直连（国内打不开）。确定？')) return; }
