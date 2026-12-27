@@ -6884,21 +6884,25 @@ def _breaker_loop(step=None, verbose=True):
     while True:
         time.sleep(step)
         try:
-            c = cfg()
-            off = (not c.get('breaker', True)) or c.get('log_level', 'info') == 'silent' or not is_running()
-            if off:
+            c = cfg()     # 内存缓存，无 I/O
+            if (not c.get('breaker', True)) or c.get('log_level', 'info') == 'silent':
                 _BREAKER['events'] = []
                 _tail_read(LOG_PATH, _BREAKER)   # 仍然推进读位：内核停过再启动后不补读旧日志
                 continue
             now = time.time()
             for line in _tail_read(LOG_PATH, _BREAKER).splitlines():
-                ev = breaker_parse(line)
-                if ev:
-                    _BREAKER['events'].append((now,) + ev)
+                ev_ = breaker_parse(line)
+                if ev_:
+                    _BREAKER['events'].append((now,) + ev_)
             ev = _BREAKER['events']
             cut = now - BREAKER_WINDOW
             while ev and ev[0][0] < cut:
                 ev.pop(0)
+            if not ev:
+                continue        # 窗口内没有拨号失败：不查内核状态（省掉每 2 秒一次 /version 请求）
+            if not is_running():
+                ev[:] = []
+                continue
             if now - _BREAKER['last_trip'] < BREAKER_COOLDOWN or BUSY['op']:
                 continue
             trip = next((g for g in ('ai', 'global') if breaker_should_trip(ev, now, group=g)), '')
