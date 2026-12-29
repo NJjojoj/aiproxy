@@ -3507,7 +3507,7 @@ def build_core_config():
             'type': 'file',
             'path': 'subs/%s.yaml' % s['name'],
             'exclude-filter': r'(?i)到期|剩余|流量|过期|expire|traffic|官网|更新|订阅|防失联|急救|客服|群|频道|地址|获取|下次|有效期|剩余',
-            'healthcheck': {'enable': True, 'lazy': True, 'url': c['test_url'], 'interval': 900},
+            'healthcheck': {'enable': True, 'lazy': True, 'url': c['test_url'], 'interval': 300},
         }
         # 有地区放行名单时，类型排除已在写订阅缓存时按节点名过滤（mihomo 的 exclude-type 无法按地区区分），
         # 这里不能再全局 exclude-type，否则 HK/TW 放行的 http/socks5 也会被内核挡掉。
