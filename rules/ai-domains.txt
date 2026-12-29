@@ -137,17 +137,21 @@ perplexity.ai
 pplx.ai
 
 # ================= 其他主流 AI 服务 =================
-@PROXY mistral.ai
+# 2026-12-29 实测：mistral.ai HK 超时 / US 200 → 回 AI 组
+mistral.ai
 @PROXY lechat.io
 meta.ai
-llama.com
+# 2026-12-29 实测：llama.com HK 301 / US 301 → 外网组
+@PROXY llama.com
 metaaiusercontent.com
 api.meta.ai
 dev.meta.ai
+# 2026-12-29 实测：api.groq.com HK 403 / US 200 → 回 AI 组（必须排在 @PROXY groq.com 之前，否则被父域截胡）
+api.groq.com
 @PROXY groq.com
-@PROXY api.groq.com
 @PROXY openrouter.ai
-usemagpie.ai
+# 2026-12-29 实测：usemagpie.ai HK 200 / US 200 → 外网组
+@PROXY usemagpie.ai
 @PROXY together.ai
 @PROXY together.xyz
 @PROXY fireworks.ai
@@ -184,13 +188,15 @@ quirion.com
 @PROXY devin.com
 @PROXY app.devin.ai
 @PROXY api.devin.ai
-@PROXY replit.com
+# 2026-12-29 实测：replit.com HK 403 / US 200 → 回 AI 组
+replit.com
 @PROXY replit.dev
 @PROXY v0.dev
 @PROXY bolt.new
 @PROXY lovable.dev
 @PROXY manus.im
-@PROXY monica.im
+# 2026-12-29 实测：monica.im HK 超时 / US 200 → 回 AI 组
+monica.im
 @PROXY cohere.com
 @PROXY cohere.ai
 
@@ -213,11 +219,13 @@ quirion.com
 @PROXY cody.ai
 @PROXY ollama.com
 # Simular / box：云端 AI 电脑（box.simular.ai、mcp.box.simular.ai、box-api、relay、api、platform）
-simular.ai
+# 2026-12-29 实测：simular.ai HK 301 / US 301 → 外网组
+@PROXY simular.ai
 # Sai API（Simular 计算机智能体 API 门户）
 sai.work
 # Agents Anywhere：连接 Codex / Claude Code / DeepSeek 的远程 Agent 工作台
-agents-anywhere.com
+# 2026-12-29 实测：agents-anywhere.com HK 301 / US 301 → 外网组
+@PROXY agents-anywhere.com
 
 # ================= 出口 IP 归属查询（aiproxy 控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） =================
 @PROXY ip-api.com
@@ -229,9 +237,10 @@ agents-anywhere.com
 
 # ---- 其他 AI 平台 ----
 agnes-ai.com
-# SenseNova（2026-12-27）：国内用国际站的 API——国际站域名走 AI 组（出境才能访问），
+# SenseNova（2026-12-27）：国内用国际站的 API——国际站域名出境才能访问，
 # 国内域名（api.sensenova.cn / *.sensecore.cn）2026-12-27 实测直连可达，强制直连不绕路。
-sensenova.ai
+# 2026-12-29 实测：sensenova.ai HK 200 / US 200 → 改走外网组（HK 最快，仍出境）
+@PROXY sensenova.ai
 @DIRECT sensenova.cn
 @DIRECT sensecore.cn
 
