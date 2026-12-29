@@ -232,6 +232,9 @@ DEFAULTS = {
     # 启动控制台时自动清理内嵌 Edge 窗口的缓存（run/edge-profile；保留 Default 里的界面偏好），防目录无限膨胀
     'cache_auto_clean': True,
     'tun_enabled': False,      # TUN 模式：网络层虚拟网卡接管，所有应用免配置走代理（需管理员权限）
+    # 允许局域网设备共用代理（2026-12-29 加：手机 Telegram 在 Wi-Fi 下连不上，手机代理指向 PC:7898）。
+    # 默认关；开时内核监听 0.0.0.0（bind-address 0.0.0.0），控制台 API 仍只听 127.0.0.1（带 secret）。
+    'allow_lan': False,
     'tun_stack': 'system',     # TUN 协议栈：system / gvisor / mixed
     'dns_nameserver': [],      # 自定义 DNS（留空用默认）
     'dns_fake_ip': True,       # DNS fake-ip（减少连接延迟，Clash Verge 默认开）
@@ -3588,8 +3591,8 @@ def build_core_config():
     # 与 US 一致），@MUSE 改走外网通用组（HK 优先、US 兜底），不再单独建 HK 组。
     conf = {
         'mixed-port': c['port'],
-        'allow-lan': False,
-        'bind-address': '127.0.0.1',
+        'allow-lan': bool(c.get('allow_lan', False)),
+        'bind-address': '0.0.0.0' if c.get('allow_lan', False) else '127.0.0.1',
         'mode': 'rule',
         'log-level': c['log_level'],
         'ipv6': False,
