@@ -192,7 +192,7 @@ DEFAULTS = {
     'port': 7898, 'api_port': 9099, 'web_port': 7899,
     'secret': '', 'core_sha256': '', 'core_version': CORE_VERSION,
     'test_url': 'https://www.gstatic.com/generate_204',
-    'test_timeout': 5000,      # 延迟测速超时（毫秒）：为 0/缺省时用此值；组件给显式 timeout 时以参数为准
+    'test_timeout': 8000,      # 延迟测速超时（毫秒）：为 0/缺省时用此值；组件给显式 timeout 时以参数为准（2026-12-29：5s 会漏较慢 HK 节点，实测 5s 测 5 个 vs 8s 测 17 个）
     'speed_url': 'https://dl.google.com/android/repository/repository2-3.xml',   # 下载测速目标（可换任意可下载 URL）
     'subs': [dict(s) for s in REPO_SUBS],   # [{'name':..., 'url': 'file:...' | 'https://...', 'enabled': true, 'userinfo': {upload,download,total,expire}}]
     'dedupe_subs': True,                   # 跨订阅去重：按 subs 顺序先到先得，后面的源只保留前面没有的 (type, server, port)
