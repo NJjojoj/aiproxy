@@ -244,10 +244,10 @@ agnes-ai.com
 @DIRECT sensenova.cn
 @DIRECT sensecore.cn
 
-# Meta Muse 个人智能体（muse.ai）—— 2026-12-27 晚主人定：改走 AI 组。
-# 历史：2026-12-26 先走 AI 组（当时 AI 组硬锁美国）；2026-12-27 白天试过 MUSE 专用组（HK 节点 url-test），
-# 但 HK 免费节点在订阅刷新后集体失效（exclude_regions=HK 时节点名一变组就悬空），Muse 反复断连——
-# 2026-12-27 晚起 @MUSE 统一映射回 AI 组（美国节点池存活稳定），不再依赖 HK。
+# Meta Muse 个人智能体（muse.ai）—— 2026-12-29 复测 HK 可用（muse.ai 200、api.muse.ai 404、
+# applink.muse.ai 302、hatch.metaaivm.com 401、auth.meta.com 200，与 US 一致）→ 按主人「不限制 IP 走 HK 最快」，
+# @MUSE 改走外网通用组（HK 优先、US 兜底）。
+# 历史：2026-12-26 走 AI 组；2026-12-27 试过 MUSE 专用 HK 组后因 HK 节点不稳改回 AI 组。
 @MUSE muse.ai
 # Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同走 AI 组
 @MUSE meta.com
