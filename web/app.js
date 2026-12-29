@@ -954,7 +954,7 @@ async function renderSettings(light) {
   const sig = [s.autostart, s.sysproxy.enabled, s.busy, tn.enabled, tn.active, tn.stack, dn.fake_ip, (dn.nameserver || []).join(','),
     JSON.stringify(st0.rule_sets || {}), st0.final, (st0.exclude_types || []).join(','), (st0.exclude_regions || []).join(','),
     st0.theme, st0.log_level, st0.port, st0.api_port, st0.web_port, st0.test_url, st0.watch_interval,
-    st0.close_action, st0.cache_auto_clean, st0.ai_region_lock || ''].join('|');
+    st0.close_action, st0.cache_auto_clean, st0.ai_region_lock || '', (st0.global_region_prefer || []).join(',')].join('|');
   if (light && el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   const st = s.settings || {}, sp = s.sysproxy || {}, uu = updateInfo(s.update);
@@ -1000,6 +1000,7 @@ async function renderSettings(light) {
         <div class="row" id="set-regions">${Object.entries(REGIONS).map(([c, n]) => `<button class="btn sm ${rg.includes(c) ? 'primary' : ''}" data-act="set-region" data-val="${c}">${n}</button>`).join('')}</div>
         <div class="mut" style="font-size:12px;margin:8px 0">AI 出口地区锁（2026-12-23 主人定：固定美国）。选了国家后，AUTO/FALLBACK 只在该国节点里选，程序优选时还会按真实出口国家码复核，名字写美国但出口是别国的不采用</div>
         <div class="row" id="set-lock">${[['', '不锁'], ['US', '🇺🇸 美国'], ['JP', '🇯🇵 日本'], ['SG', '🇸🇬 新加坡'], ['TW', '🇹🇼 台湾'], ['KR', '🇰🇷 韩国'], ['GB', '🇬🇧 英国'], ['DE', '🇩🇪 德国']].map(([c, n]) => `<button class="btn sm ${(st.ai_region_lock || '') === c ? 'primary' : ''}" data-act="set-lock" data-val="${c}">${n}</button>`).join('')}</div>
+        <div class="set-row"><div class="t"><b>外网组地区偏好</b><span>按顺序优先选这些地区的节点（逗号分隔，如 HK,TW,JP,SG,US；留空 = 不偏好）</span></div><input class="input" id="set-gprefer" style="width:170px" value="${esc((st.global_region_prefer || []).join(','))}"></div>
       </div>
       <div class="card"><h2>路由规则</h2>
         <div class="mut" style="font-size:12px;margin-bottom:8px">哪些内容走代理。关一项即把对应规则从内核配置里移除。</div>
@@ -1238,6 +1239,8 @@ document.addEventListener('click', async e => {
     // AI 出口地区锁：元素在设置页时一并提交（'' = 不锁）
     const lockEl = $('#set-lock .primary');
     if (lockEl) body.ai_region_lock = lockEl.dataset.val || '';
+    const gpEl = $('#set-gprefer');
+    if (gpEl) body.global_region_prefer = gpEl.value.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
     if (winOk) body.window_size = winRaw.trim().replace('，', ',');
     else if (winRaw.trim()) toast('窗口尺寸格式应为 宽,高（如 960,640）', 'warn');
     // TUN：只传显式切换的开关（tun-toggle 动作单独处理，此处不重复传 tun_enabled，避免误关）
