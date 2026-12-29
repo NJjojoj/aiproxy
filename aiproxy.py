@@ -107,7 +107,7 @@ GROUP_FB = 'FALLBACK'
 GROUP_G = 'PROXY'              # 外网通用组（Google 搜索 / YouTube / GitHub / X / Reddit / Telegram …）
 GROUP_G_AUTO = 'PROXY-AUTO'
 GROUP_G_FB = 'PROXY-FALLBACK'
-GROUP_MUSE = 'MUSE'            # @MUSE 规则标记：Muse 系域名；2026-12-29 起改走外网通用组（HK 优先，见 build_rules）
+GROUP_MUSE = 'MUSE'            # @MUSE 规则标记：Muse 系域名；固定走 AI 组（US 锁定，出口 IP 稳定，见 build_rules）
 # 地区池：节点名里出现该地区标识就归入 AI-<CODE> 组（只对订阅里真实存在的地区建组，避免空组）
 # 用途：AI 想换国家时手动挑（地区池随订阅实况动态建组）
 AI_POOLS = [
@@ -3437,11 +3437,12 @@ def build_rules():
                 if g not in known and not g.startswith('AI-'):
                     print('[rules] 未知策略组 %r（域名 %s）→ 回落 %s' % (g, d, GROUP))
                     g = GROUP
-                # 2026-12-29 复测（HK 保送 129 等活节点）：muse.ai 200、api.muse.ai 404、applink.muse.ai 302、
-                # hatch.metaaivm.com 401、auth.meta.com 200，与 US 一致 → HK 可用；主人定「不限制 IP 的走 HK 最快」，
-                # Muse 系（@MUSE 标记）改走外网通用组（HK 优先，US 兜底），不再锁 AI 组
+                # 2026-12-29 主人定：Muse 桌面端对出口 IP 变化敏感，不要来回切。HK 虽可用（muse.ai/api.muse.ai/
+                # applink.muse.ai/hatch.metaaivm.com/auth.meta.com 实测与 US 一致），但免费 HK 节点几分钟就死，
+                # 外网组一换节点出口 IP 就变、Muse 桌面端掉线；AI 组锁 US（pinned + 备用，存活 45 个）更稳。
+                # 所以 @MUSE 固定回 AI 组（US），不再走 HK。
                 if g == GROUP_MUSE:
-                    g = GROUP_G
+                    g = GROUP
                 rules.append('DOMAIN-SUFFIX,%s,%s' % (d, g))
             else:
                 rules.append('DOMAIN-SUFFIX,%s,%s' % (ln, GROUP))
