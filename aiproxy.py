@@ -198,6 +198,9 @@ DEFAULTS = {
     'dedupe_subs': True,                   # 跨订阅去重：按 subs 顺序先到先得，后面的源只保留前面没有的 (type, server, port)
     'sub_auto_disable': True,              # 订阅源连续 SUB_FAIL_LIMIT 轮更新失败/0 节点自动禁用（控制台可重新启用）
     'exclude_types': ['http', 'socks5'],
+    # exclude_types 的地区放行名单（2026-12-29 主人定）：这些地区的节点即使类型在 exclude_types 里也保留，
+    # 其他地区照旧排除。默认只对 HK/TW 放行 http/socks5，US 等池不受影响；空列表 = 全局排除（旧行为）。
+    'exclude_types_allow_regions': ['HK', 'TW'],
     'exclude_regions': ['HK'],
     # AI 组出口地区硬锁（2026-12-23 主人定：AI 组出口固定美国，不许漂到其它国家）。
     # 空字符串 = 不锁（老行为：按延迟/吞吐自由优选）。填 ISO 两位码（'US'/'JP'…）时：
@@ -2350,6 +2353,135 @@ def _node_key_of(block):
     return (t, srv, prt, cred, sni, tls)
 
 
+def _conf_field(block, name):
+    m = re.search(r'(?<![\w-])["\']?%s["\']?\s*:\s*["\']?([^"\',\s}]+)' % re.escape(name), block)
+    return m.group(1) if m else ''
+
+
+def _conf_name(block):
+    m = re.search(r'(?<![\w-])["\']?name["\']?\s*:\s*(["\'])(.*?)\1', block)
+    if m:
+        return m.group(2)
+    m = re.search(r'(?<![\w-])["\']?name["\']?\s*:\s*([^\r\n,}]+)', block)
+    return m.group(1).strip() if m else ''
+
+
+def _exclude_type_allow_pat(c):
+    """exclude_types 的地区放行正则（config.exclude_types_allow_regions）；空串 = 不放行。"""
+    codes = c.get('exclude_types_allow_regions')
+    if not isinstance(codes, list):
+        codes = DEFAULTS.get('exclude_types_allow_regions') or []
+    pats = []
+    for code in codes:
+        p = ai_lock_pat(str(code).upper())
+        if p:
+            pats.append('(?:%s)' % p)
+    return '|'.join(pats)
+
+
+def _node_type_excluded(ntype, name, c, allow_pat=None):
+    """节点类型是否应被排除：在 exclude_types 里，且名字不命中放行地区。"""
+    ex = {str(x).lower() for x in (c.get('exclude_types') or [])}
+    if not ntype or str(ntype).lower() not in ex:
+        return False
+    if allow_pat is None:
+        allow_pat = _exclude_type_allow_pat(c)
+    if allow_pat and name and re.search(allow_pat, str(name), re.I):
+        return False
+    return True
+
+
+def _filter_conf_text(text, c):
+    """按 exclude_types + exclude_types_allow_regions 过滤 Clash YAML 的 proxies 条目。
+    返回 (新文本, 删除数, 保留数)；无删除或结构不识别返回 (None, 0, 保留数/0)。"""
+    ex = {str(x).lower() for x in (c.get('exclude_types') or [])}
+    if not ex:
+        return None, 0, 0
+    allow_pat = _exclude_type_allow_pat(c)
+    lines = text.splitlines(True)
+    pi = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^['\"]?proxies['\"]?\s*:\s*$", ln.rstrip('\r\n')):
+            pi = i
+            break
+    if pi is None:
+        return None, 0, 0
+    head = lines[:pi + 1]
+    j = pi + 1
+    while j < len(lines):
+        ln = lines[j]
+        if ln.strip() and not _ITEM.match(ln) and _TOP_KEY.match(ln):
+            break
+        j += 1
+    body, tail = lines[pi + 1:j], lines[j:]
+    starts = [k for k, ln in enumerate(body) if _ITEM.match(ln)]
+    if not starts:
+        return None, 0, 0
+    segs = []
+    if starts[0] > 0:
+        segs.append((False, body[:starts[0]]))
+    for idx, st in enumerate(starts):
+        en = starts[idx + 1] if idx + 1 < len(starts) else len(body)
+        segs.append((True, body[st:en]))
+    out, dropped, kept = [], 0, 0
+    for is_item, blk in segs:
+        if not is_item:
+            out.extend(blk)
+            continue
+        txt = ''.join(blk)
+        if _node_type_excluded(_conf_field(txt, 'type'), _conf_name(txt), c, allow_pat):
+            dropped += 1
+            continue
+        kept += 1
+        out.extend(blk)
+    if dropped == 0:
+        return None, 0, kept
+    return ''.join(head + out + tail), dropped, kept
+
+
+def _filter_sub_text(text, c):
+    """过滤订阅缓存文本（Clash YAML 或 JSON {'proxies': [...]}）。返回 (新文本|None, 删除数, 保留数)。"""
+    ex = {str(x).lower() for x in (c.get('exclude_types') or [])}
+    if not ex:
+        return None, 0, 0
+    if text.lstrip().startswith('{'):
+        try:
+            d = json.loads(text)
+        except Exception:
+            d = None
+        if isinstance(d, dict) and isinstance(d.get('proxies'), list):
+            allow_pat = _exclude_type_allow_pat(c)
+            kept, dropped = [], 0
+            for n in d['proxies']:
+                if isinstance(n, dict) and _node_type_excluded(n.get('type'), n.get('name'), c, allow_pat):
+                    dropped += 1
+                else:
+                    kept.append(n)
+            if dropped == 0:
+                return None, 0, len(kept)
+            d['proxies'] = kept
+            return json.dumps(d, ensure_ascii=False), dropped, len(kept)
+    return _filter_conf_text(text, c)
+
+
+def _sanitize_sub_file(path, c):
+    """把已缓存订阅里被排除的节点（类型 + 地区规则）清掉，返回删除数。"""
+    try:
+        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+            text = f.read()
+    except Exception:
+        return 0
+    ft, dropped, kept = _filter_sub_text(text, c)
+    if ft is None or dropped == 0:
+        return 0
+    try:
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(ft)
+    except Exception:
+        return 0
+    return dropped
+
+
 _TOP_KEY = re.compile(r"^['\"]?[A-Za-z_][\w-]*['\"]?\s*:")
 _ITEM = re.compile(r"^\s*-\s+(?:['\"]?[A-Za-z_][\w-]*['\"]?\s*:|\{)")
 
@@ -2778,7 +2910,18 @@ def cmd_sub_update(only=None):
             if nt is not None and _sub_yaml_check(nt) is False:
                 print('    - 去重后内容 YAML 异常，改用原内容写入')
                 nt, skipped, kept = (None, 0, 0)
-            if nt is not None:
+            base_text = nt if nt is not None else txt
+            ft, fdrop, fkeep = _filter_sub_text(base_text, c)
+            if ft is not None:
+                if nt is not None:
+                    nt = ft
+                    kept = fkeep
+                    cnt = fkeep
+                else:
+                    data = ft.encode('utf-8')
+                    cnt = fkeep
+                print('    - 按类型/地区过滤跳过 %d 条，保留 %d 条' % (fdrop, fkeep))
+            elif nt is not None:
                 cnt = kept
             if cnt == 0:
                 print('  ✗ %-20s 返回 0 个节点，保留旧缓存不覆盖' % s['name'])
@@ -2795,6 +2938,8 @@ def cmd_sub_update(only=None):
                 with open(out, 'wb') as f:
                     f.write(data)
         else:
+            allow_pat = _exclude_type_allow_pat(c)
+            nodes = [n for n in nodes if not _node_type_excluded(n.get('type'), n.get('name'), c, allow_pat)]
             seen, uniq = set(), []
             _dup = 0
             for n in nodes:
@@ -3354,14 +3499,21 @@ def build_core_config():
         p = os.path.join(SUBS, s['name'] + '.yaml')
         if not os.path.exists(p):
             continue
+        dropped = _sanitize_sub_file(p, c)
+        if dropped:
+            print('[config] 订阅 %s 缓存中按类型/地区规则过滤 %d 条' % (s['name'], dropped))
         names.append(s['name'])
-        providers[s['name']] = {
+        prov = {
             'type': 'file',
             'path': 'subs/%s.yaml' % s['name'],
-            'exclude-type': '|'.join(c['exclude_types']),
             'exclude-filter': r'(?i)到期|剩余|流量|过期|expire|traffic|官网|更新|订阅|防失联|急救|客服|群|频道|地址|获取|下次|有效期|剩余',
             'healthcheck': {'enable': True, 'lazy': True, 'url': c['test_url'], 'interval': 900},
         }
+        # 有地区放行名单时，类型排除已在写订阅缓存时按节点名过滤（mihomo 的 exclude-type 无法按地区区分），
+        # 这里不能再全局 exclude-type，否则 HK/TW 放行的 http/socks5 也会被内核挡掉。
+        if not _exclude_type_allow_pat(c):
+            prov['exclude-type'] = '|'.join(c['exclude_types'])
+        providers[s['name']] = prov
     region = region_regex(c.get('exclude_regions')) if c.get('exclude_regions') else ''
     ai_extra = {'exclude-filter': region} if region else {}
     # AI 出口地区硬锁：给 AUTO / FALLBACK 加 filter，内核 url-test 只在该地区的节点里选。
@@ -4947,7 +5099,7 @@ def status_payload(fresh=False):
         'app_label': VERSION_LABEL,
         'repo': REPO, 'repo_raw': REPO_RAW, 'repo_prog': REPO_PROG, 'sub_repo': SUB_REPO_RAW,
         'update': latest_release(),
-        'settings': {k: c.get(k) for k in ('test_url', 'test_timeout', 'speed_url', 'log_level', 'exclude_types', 'exclude_regions', 'watch_interval',
+        'settings': {k: c.get(k) for k in ('test_url', 'test_timeout', 'speed_url', 'log_level', 'exclude_types', 'exclude_types_allow_regions', 'exclude_regions', 'watch_interval',
                                             'port', 'api_port', 'web_port', 'theme', 'rule_sets', 'final', 'window_size',
                                             'close_action', 'cache_auto_clean', 'ai_region_lock', 'global_region_prefer')},
     }
@@ -5848,6 +6000,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if nt != list(c.get('exclude_types') or []):
                         c['exclude_types'] = nt
                         changed.append('exclude_types')
+                if 'exclude_types_allow_regions' in b and isinstance(b['exclude_types_allow_regions'], list):
+                    na = [str(x).upper() for x in b['exclude_types_allow_regions'] if ai_lock_pat(str(x).upper())]
+                    if na != list(c.get('exclude_types_allow_regions') or []):
+                        c['exclude_types_allow_regions'] = na
+                        changed.append('exclude_types_allow_regions')
                 if 'exclude_regions' in b and isinstance(b['exclude_regions'], list):
                     nr = [str(x) for x in b['exclude_regions'] if x in REGION_PAT]
                     if nr != list(c.get('exclude_regions') or []):
@@ -5930,7 +6087,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     jid = run_job('rules', lambda: cmd_reload() if is_running() else (build_core_config(), True)[-1])
                 else:
                     jid = None
-                need_restart = [k for k in changed if k in ('port', 'api_port', 'web_port', 'log_level', 'test_url', 'exclude_types', 'exclude_regions', 'tun_stack', 'dns_nameserver', 'dns_fake_ip')]
+                need_restart = [k for k in changed if k in ('port', 'api_port', 'web_port', 'log_level', 'test_url', 'exclude_types', 'exclude_types_allow_regions', 'exclude_regions', 'tun_stack', 'dns_nameserver', 'dns_fake_ip')]
                 if jid:
                     changed = [k for k in changed if k not in ('rule_sets', 'final', 'ai_region_lock')]
                 self._json({'ok': True, 'changed': changed, 'restart_needed': bool(need_restart)})
