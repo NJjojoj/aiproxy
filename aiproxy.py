@@ -150,6 +150,17 @@ CN_DIRECT_CIDRS = [
     ('IP-CIDR', '192.168.0.0/16'), ('IP-CIDR', '100.64.0.0/10'), ('IP-CIDR', '169.254.0.0/16'),
     ('IP-CIDR6', '::1/128'), ('IP-CIDR6', 'fc00::/7'), ('IP-CIDR6', 'fe80::/10'),
 ]
+# Telegram 官方 IP 段（https://core.telegram.org/resources/cidr.txt，2026-12-29 取）：
+# 桌面端 / 手机端直连的是裸 IP（149.154.x.x 等），域名规则（telegram.org / t.me）管不到，
+# 国内直连被墙 → 桌面端点「下一步」没反应。这里按 IP 段走外网组 PROXY。
+TELEGRAM_CIDRS = [
+    '91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22',
+    '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24',
+]
+TELEGRAM_CIDRS6 = [
+    '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2001:67c:4e8::/48', '2001:b28:f23c::/48',
+    '2a0a:f280::/32',
+]
 # 程序自身仓库（源码 / 发布包 / 自更新清单 latest.json + 程序包）
 REPO = 'https://github.com/NJjojoj/aiproxy'
 REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/aiproxy/main/'
@@ -3446,6 +3457,12 @@ def build_rules():
                 rules.append('DOMAIN-SUFFIX,%s,%s' % (d, g))
             else:
                 rules.append('DOMAIN-SUFFIX,%s,%s' % (ln, GROUP))
+    # 4.5) Telegram 裸 IP（桌面端/手机端）：走外网组 PROXY（no-resolve：只匹配直接连 IP 的连接）
+    if rs.get('telegram', True):
+        for cidr in TELEGRAM_CIDRS:
+            rules.append('IP-CIDR,%s,%s,no-resolve' % (cidr, GROUP_G))
+        for cidr in TELEGRAM_CIDRS6:
+            rules.append('IP-CIDR6,%s,%s,no-resolve' % (cidr, GROUP_G))
     # 5) 内置外网通用表
     if rs.get('global', True):
         for d in GLOBAL_DOMAINS:
