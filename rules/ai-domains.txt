@@ -239,6 +239,8 @@ sai.work
 # Hollow AI 工作台（projecthollow.com / api.projecthollow.com）与 soulstack.co.uk
 # 2026-12-29 实测：直连 1.4~1.8s 很卡；走 AI 组（US）projecthollow 655ms / api 227ms / soulstack 714ms → 走 AI 组
 projecthollow.com
+# Hollow 的 API 域名（204.16.174.113）：2026-12-29 实测直连 10.5s（TLS 7.9s，很卡），走 AI 组 529ms → 走 AI 组
+hollowapi.cv
 soulstack.co.uk
 # Hollow 注册页「Soulstack Verify」人机验证：前端调 Google Cloud Function
 # https://europe-west1-soulstack-prod.cloudfunctions.net（216.239.36.54 谷歌 IP，国内直连超时 → 页面报 Couldn't reach Soulstack Verify）
