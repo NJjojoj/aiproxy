@@ -240,6 +240,10 @@ sai.work
 # 2026-12-29 实测：直连 1.4~1.8s 很卡；走 AI 组（US）projecthollow 655ms / api 227ms / soulstack 714ms → 走 AI 组
 projecthollow.com
 soulstack.co.uk
+# Hollow 注册页「Soulstack Verify」人机验证：前端调 Google Cloud Function
+# https://europe-west1-soulstack-prod.cloudfunctions.net（216.239.36.54 谷歌 IP，国内直连超时 → 页面报 Couldn't reach Soulstack Verify）
+# 2026-12-29 实测：直连 20s 超时；走 AI 组 762ms / PROXY 387ms → 走 AI 组
+europe-west1-soulstack-prod.cloudfunctions.net
 agnes-ai.com
 # SenseNova（2026-12-27）：国内用国际站的 API——国际站域名出境才能访问，
 # 国内域名（api.sensenova.cn / *.sensecore.cn）2026-12-27 实测直连可达，强制直连不绕路。
