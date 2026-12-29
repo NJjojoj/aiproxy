@@ -208,9 +208,9 @@ DEFAULTS = {
     #   2) pick_best 只在名字命中该地区的存活节点里验，并按真实出口国家码复核，出口不是该国的直接否决。
     # 只按名字过滤不够：免费节点名写 US、出口却可能是别的国家，必须用 chatgpt.com trace 的实际出口复核。
     'ai_region_lock': 'US',
-    # 外网组地区偏好（2026-12-25 加）：按顺序优先验证/入选这些地区的节点，空列表 = 不偏好。
-    # 只影响候选排序，不否决其它地区；IP 敏感站（Reddit/X/Netflix/Spotify）通过项多的优先。
-    'global_region_prefer': ['US', 'JP', 'SG', 'TW', 'HK'],
+    # 外网组地区偏好（2026-12-25 加，2026-12-29 改 HK 优先）：按顺序优先验证/入选这些地区的节点，
+    # 空列表 = 不偏好。只影响候选排序，不否决其它地区；HK 过不了核心站时按 sens/兜底地区自动回退。
+    'global_region_prefer': ['HK', 'TW', 'JP', 'SG', 'US'],
     'log_level': 'info',
     'rule_sets': {'ai': True, 'global': True, 'reject': False},   # 规则开关：AI 域名 / 外网通用域名 / 广告拦截
     'final': 'DIRECT',     # 都不命中时：DIRECT（国内直连，默认）或 PROXY（全局）
@@ -1321,15 +1321,23 @@ def stats_alerts():
 
 
 def global_region_prefer():
-    """外网组地区偏好（config.global_region_prefer）：默认 US/JP/SG/TW/HK；空列表 = 不偏好。"""
+    """外网组地区偏好（config.global_region_prefer）：默认 HK/TW/JP/SG/US（HK 优先、US 兜底）；空列表 = 不偏好。"""
     val = cfg().get('global_region_prefer')
     if val is None:
-        return ['US', 'JP', 'SG', 'TW', 'HK']
+        return ['HK', 'TW', 'JP', 'SG', 'US']
     if isinstance(val, str):
         val = [x.strip().upper() for x in val.split(',') if x.strip()]
     if not isinstance(val, list):
-        return ['US', 'JP', 'SG', 'TW', 'HK']
+        return ['HK', 'TW', 'JP', 'SG', 'US']
     return [str(x).strip().upper() for x in val if str(x).strip()]
+
+
+def _region_rank(name, prefer):
+    """节点名在偏好列表里的顺序（0 最优先）；不在偏好里返回 len(prefer)。"""
+    for i, code in enumerate(prefer or []):
+        if name_in_region(name, code):
+            return i
+    return len(prefer or [])
 
 
 def verify_targets(group='ai'):
@@ -4184,12 +4192,13 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
         alive = ready
     if verbose:
         print('外网组节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
-    # 2026-12-25：地区偏好（config.global_region_prefer，默认 US/JP/SG/TW/HK）——
-    # 偏好地区的存活节点排前优先验证，其余地区排后兜底；只改顺序，不否决。
+    # 2026-12-25：地区偏好（config.global_region_prefer，默认 HK/TW/JP/SG/US，HK 优先、US 兜底）——
+    # 偏好地区的存活节点按偏好顺序排前优先验证，其余地区排后兜底；只改顺序，不否决。
     prefer = global_region_prefer()
     if prefer and alive:
-        pref = [n for n in alive if any(name_in_region(n['name'], code) for code in prefer)]
+        pref = [n for n in alive if _region_rank(n['name'], prefer) < len(prefer)]
         if pref:
+            pref.sort(key=lambda n: (_region_rank(n['name'], prefer), n['delay'] or 99999))
             alive = pref + [n for n in alive if n not in pref]
             if verbose:
                 print('外网组地区偏好：%s，优先验证 %d 个（其余 %d 个排后）'
@@ -4246,8 +4255,8 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
             _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
             if verbose:
                 print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
-        # 偏好地区优先 → IP 敏感站通过项多优先 → 吞吐 → 延迟
-        passed.sort(key=lambda x: (bool(prefer) and not any(name_in_region(x['name'], c) for c in prefer),
+        # 偏好地区顺序优先（HK → TW → JP → SG → US）→ IP 敏感站通过项多优先 → 吞吐 → 延迟
+        passed.sort(key=lambda x: (_region_rank(x['name'], prefer) if prefer else 0,
                                    -x.get('sens', 0), -x['kbps'], x['delay']))
         chosen = passed[0]
     select_node(chosen['name'], GROUP_G)
@@ -6019,6 +6028,20 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     if nlk != str(c.get('ai_region_lock') or ''):
                         c['ai_region_lock'] = nlk
                         changed.append('ai_region_lock')
+                # 外网组地区偏好：按顺序优先，只收 AI_POOLS 里有的两位码；空列表 = 不偏好。
+                if 'global_region_prefer' in b:
+                    raw = b['global_region_prefer']
+                    if isinstance(raw, str):
+                        raw = raw.split(',')
+                    if isinstance(raw, list):
+                        ng = []
+                        for x in raw:
+                            code = str(x).strip().upper()
+                            if code and ai_lock_pat(code) and code not in ng:
+                                ng.append(code)
+                        if ng != list(c.get('global_region_prefer') or []):
+                            c['global_region_prefer'] = ng
+                            changed.append('global_region_prefer')
                 if 'rule_sets' in b and isinstance(b['rule_sets'], dict):
                     rs = dict(c.get('rule_sets') or {})
                     for k in ('ai', 'global', 'reject'):
