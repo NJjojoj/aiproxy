@@ -1,0 +1,47 @@
+name: Offline regression tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  offline-tests:
+    name: Offline tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ['3.11']
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile application
+        run: python -m py_compile aiproxy.py
+      - name: Run offline tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(tools/test_*.py)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "no tools/test_*.py found" >&2
+            exit 1
+          fi
+          echo "running ${#files[@]} offline test files"
+          for f in "${files[@]}"; do
+            echo "=== $f ==="
+            python "$f"
+          done
