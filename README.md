@@ -47,7 +47,9 @@
 
 ## 仓库文件说明
 
-- `aiproxy.py`：主程序；`aiproxy.cmd`：Windows 启动入口；`_relaunch_console.vbs`：控制台重启辅助脚本。
+- `aiproxy.py`：主程序（由 `src/` 模块构建生成的单文件发行产物）；`aiproxy.cmd`：Windows 启动入口；`_relaunch_console.vbs`：控制台重启辅助脚本。
+- `src/`：按职责拆分的源码模块；`tools/build.py`：按固定顺序把 `src/` 拼回根目录 `aiproxy.py`。
+- 改代码流程：改 `src/<模块>.py` → 运行 `python tools/build.py` → 提交 `src/` 与生成的 `aiproxy.py`（`python tools/build.py --check` 可校验两者一致）。
 - 发行包：见 GitHub Releases 附件（`aiproxy-<版本>-win-x64.zip`，不再入库）。
 - `rules/`、`web/`、`tools/`、`docs/`：分流规则、本地页面、辅助工具与文档。
 - 配套订阅仓库：[`NJjojoj/clash-sub`](https://github.com/NJjojoj/clash-sub)。
