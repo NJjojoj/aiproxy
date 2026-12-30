@@ -1520,10 +1520,13 @@ def _fetch(url, timeout=30, try_proxy=True, prefer_fresh=False):
         tries.append(url)
     errors = []
     hdrs = {'User-Agent': 'clash-verge/v2 aiproxy/1.0'}
+    # 非 raw 地址（如 GitHub Releases 附件 github.com/.../releases/download/...）直连常被墙，
+    # 直连只给 15 秒，超时就转走本机代理，避免一次更新先干等几分钟
+    direct_timeout = timeout if 'raw.githubusercontent.com' in url else min(timeout, 15)
     for i, u in enumerate(tries):
         try:
             req = urllib.request.Request(u, headers=hdrs)
-            with opener_direct().open(req, timeout=timeout) as r:
+            with opener_direct().open(req, timeout=direct_timeout) as r:
                 data = r.read()
                 if data:
                     return data, ('direct' if u == url else 'mirror'), dict(r.headers)
@@ -5557,17 +5560,19 @@ def _gh_release_upload(version, zip_path, notes=''):
     已存在同名 Release 时用 --clobber 覆盖同名附件；否则新建 Release 并打 tag v<版本>。"""
     tag = 'v%s' % version
     title = 'V%s' % version
-    exe = shutil.which('gh')
-    if not exe:
+    # gh 查找顺序：AIPROXY_GH 环境变量 → PATH 里的 gh → 常见安装位置
+    exe = os.environ.get('AIPROXY_GH') or shutil.which('gh')
+    if not exe or not os.path.exists(exe):
+        exe = ''
         for cand in (r'D:\Apps\gh-cli\gh.exe', os.path.join(os.environ.get('LOCALAPPDATA') or '', 'Programs', 'gh-cli', 'gh.exe')):
             if cand and os.path.exists(cand):
                 exe = cand
                 break
     if not exe:
-        return False, '未找到 gh 命令行（装 GitHub CLI 并 gh auth login 后再上传发行包）'
+        return False, '未找到 gh 命令行（装 GitHub CLI 并 gh auth login，或设 AIPROXY_GH 指向 gh.exe）'
     if not os.path.exists(zip_path):
         return False, '发行包不存在：%s' % zip_path
-    repo = 'NJjojoj/aiproxy'
+    repo = re.sub(r'^https?://github\.com/', '', REPO).strip('/')
     notesf = None
     try:
         if notes:
