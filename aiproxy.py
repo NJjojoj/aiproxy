@@ -165,6 +165,8 @@ TELEGRAM_CIDRS6 = [
 REPO = 'https://github.com/NJjojoj/aiproxy'
 REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/aiproxy/main/'
 REPO_PROG = REPO_RAW
+# 发行包下载地址（P0-1：zip 不再入库，作为 GitHub Releases 附件发布；latest.json 的 url 指向这里）
+RELEASE_DL = 'https://github.com/NJjojoj/aiproxy/releases/download/v%s/%s'
 # 订阅源仓库（节点订阅产物，独立于程序仓库：多源聚合 → Actions 定时测活 → 单一全量订阅）
 SUB_REPO_RAW = 'https://raw.githubusercontent.com/NJjojoj/clash-sub/main/'
 # 2026-12-18 逐个实测（本机 7898 代理抓取）：HTTP 200 + 体量 + 节点数如下。
@@ -5535,7 +5537,7 @@ def cmd_pack():
         pkg['version'] = VERSION
         save_json(pkgp, pkg)
     info = {
-        'version': VERSION, 'asset': name, 'url': REPO_PROG + name,
+        'version': VERSION, 'asset': name, 'url': RELEASE_DL % (VERSION, name),
         'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'time': time.strftime('%Y-%m-%d %H:%M:%S'),
         'notes': release_notes(VERSION),
     }
@@ -5545,13 +5547,55 @@ def cmd_pack():
     with open(lj, 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
     print('已打包：%s（%d 字节，sha256 %s）' % (zp, len(data), info['sha256'][:16]))
-    print('发布件：%s  → 上传到仓库根目录 %s' % (lj, REPO_PROG))
+    print('发布件：%s  → 附件上传到 GitHub Releases（%s），latest.json 提交到仓库 main' % (lj, info['url']))
     return True
 
 
+def _gh_release_upload(version, zip_path, notes=''):
+    """把发行包上传为 GitHub Releases 附件（P0-1：zip 不入库，仓库只留源码 + latest.json）。
+    需要本机有 gh 命令行且已登录（gh auth login）。返回 (成功?, 说明)。
+    已存在同名 Release 时用 --clobber 覆盖同名附件；否则新建 Release 并打 tag v<版本>。"""
+    tag = 'v%s' % version
+    title = 'V%s' % version
+    exe = shutil.which('gh')
+    if not exe:
+        for cand in (r'D:\Apps\gh-cli\gh.exe', os.path.join(os.environ.get('LOCALAPPDATA') or '', 'Programs', 'gh-cli', 'gh.exe')):
+            if cand and os.path.exists(cand):
+                exe = cand
+                break
+    if not exe:
+        return False, '未找到 gh 命令行（装 GitHub CLI 并 gh auth login 后再上传发行包）'
+    if not os.path.exists(zip_path):
+        return False, '发行包不存在：%s' % zip_path
+    repo = 'NJjojoj/aiproxy'
+    notesf = None
+    try:
+        if notes:
+            notesf = os.path.join(RUN, 'release-notes.txt')
+            with open(notesf, 'w', encoding='utf-8') as f:
+                f.write(notes)
+        view = subprocess.run([exe, 'release', 'view', tag, '--repo', repo], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        if view.returncode == 0:
+            up = subprocess.run([exe, 'release', 'upload', tag, zip_path, '--repo', repo, '--clobber'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+            if up.returncode != 0:
+                return False, ((up.stderr or up.stdout or '').strip()[-300:] or 'upload 失败')
+            return True, '附件已上传到 %s' % tag
+        cmd = [exe, 'release', 'create', tag, zip_path, '--repo', repo, '--title', title, '--target', 'main']
+        if notesf:
+            cmd += ['--notes-file', notesf]
+        else:
+            cmd += ['--notes', title]
+        cr = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+        if cr.returncode != 0:
+            return False, ((cr.stderr or cr.stdout or '').strip()[-300:] or 'release create 失败')
+        return True, '已创建 Release %s 并上传附件' % tag
+    except Exception as e:
+        return False, str(e)
+
+
 def cmd_release(push=True):
-    """一键发版：打包自包含 zip + latest.json，并把程序/说明/发行件同步提交到 GitHub 仓库 main。
-    用法：python aiproxy.py release [--no-push]"""
+    """一键发版：打包自包含 zip + latest.json，把程序/说明/清单提交到 GitHub 仓库 main，
+    发行包作为 GitHub Releases 附件上传（不入库）。用法：python aiproxy.py release [--no-push]"""
     if not release_notes(VERSION):
         print('CHANGELOG.md 缺少 %s 的条目，先补再发版' % VERSION)
         return False
@@ -5581,21 +5625,22 @@ def cmd_release(push=True):
             if os.path.exists(src):
                 shutil.copy2(src, os.path.join(work, f))
         shutil.copy2(os.path.join(dist, 'latest.json'), os.path.join(work, 'latest.json'))
-        shutil.copy2(os.path.join(dist, 'aiproxy-%s-win-x64.zip' % VERSION), os.path.join(work, 'aiproxy-%s-win-x64.zip' % VERSION))
         st = subprocess.run(['git', '-C', work, 'status', '--porcelain'], capture_output=True, text=True, encoding='utf-8', errors='replace')
         if not (st.stdout or '').strip():
             print('仓库已是最新，无需提交')
             return True
-        # 发行包被 .gitignore（aiproxy-*.zip）挡住，必须 -f 显式加入；否则远端只剩程序文件，自更新下载会 404
+        # P0-1：发行包不再入库（仓库只留源码 + latest.json），zip 作为 GitHub Releases 附件上传（见下方 _gh_release_upload）
         subprocess.run(['git', '-C', work, 'add', '--sparse', '--', 'aiproxy.py', 'README.md', 'CHANGELOG.md', 'package.json', 'latest.json'], check=True, capture_output=True)
-        subprocess.run(['git', '-C', work, 'add', '-f', '--sparse', '--', 'aiproxy-%s-win-x64.zip' % VERSION], check=True, capture_output=True)
         subprocess.run(['git', '-C', work, 'commit', '-q', '-m', 'release: aiproxy %s 自包含发行包' % VERSION], check=True, capture_output=True, text=True, encoding='utf-8', errors='replace')
         p = subprocess.run(['git', '-C', work, 'push', 'origin', 'main'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
         if p.returncode != 0:
             print('推送失败：%s' % ((p.stderr or p.stdout or '')[-400:]))
             return False
         print('已推送 %s 到 %s main' % (VERSION, REPO))
-        return True
+        # 上传发行包为 Release 附件（zip 不入库）
+        ok, msg = _gh_release_upload(VERSION, os.path.join(dist, 'aiproxy-%s-win-x64.zip' % VERSION), release_notes(VERSION))
+        print(('已上传发行包：%s' if ok else '发行包上传失败：%s') % msg)
+        return ok
     except Exception as e:
         print('发版失败：%s' % e)
         return False

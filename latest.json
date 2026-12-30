@@ -1,7 +1,7 @@
 {
   "version": "1.1.18",
   "asset": "aiproxy-1.1.18-win-x64.zip",
-  "url": "https://raw.githubusercontent.com/NJjojoj/aiproxy/main/aiproxy-1.1.18-win-x64.zip",
+  "url": "https://github.com/NJjojoj/aiproxy/releases/download/v1.1.18/aiproxy-1.1.18-win-x64.zip",
   "sha256": "99e37a093bcc210dc46d13e58674e2bc23e4ade653d37322db45560ab417cbbf",
   "size": 34633976,
   "time": "2026-12-27 19:37:26",
