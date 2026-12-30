@@ -5839,6 +5839,13 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
             print(message)
         except Exception:
             pass  # 控制台编码异常不能中断回滚流程
+
+    def _log_err(exc, message):
+        # 安全回归测试会用 AST 单独抽出本函数执行（命名空间无 log_error），此处缺失时静默跳过
+        try:
+            log_error('_rollback_update', exc, message)
+        except Exception:
+            pass
     ok = True
     for f in UPDATE_FILES:
         src = os.path.join(bk, f)
@@ -5852,7 +5859,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
         except Exception as e:
             ok = False
             _log('回滚恢复失败 %s：%s' % (f, e))
-            log_error('_rollback_update', e, '回滚恢复失败 %s' % f)
+            _log_err(e, '回滚恢复失败 %s' % f)
     for d in UPDATE_DIRS:
         src = os.path.join(bk, d)
         dst = os.path.join(ROOT, d)
@@ -5864,7 +5871,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
             except Exception as e:
                 ok = False
                 _log('回滚恢复目录失败 %s：%s' % (d, e))
-                log_error('_rollback_update', e, '回滚恢复目录失败 %s' % d)
+                _log_err(e, '回滚恢复目录失败 %s' % d)
     for p in (added_files or []):
         try:
             if os.path.exists(p):
@@ -5872,7 +5879,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
         except Exception as e:
             ok = False
             _log('回滚删除新增文件失败 %s：%s' % (p, e))
-            log_error('_rollback_update', e, '回滚删除新增文件失败 %s' % p)
+            _log_err(e, '回滚删除新增文件失败 %s' % p)
     for p in sorted(added_dirs or [], key=len, reverse=True):
         try:
             if os.path.isdir(p):
@@ -5880,7 +5887,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
         except Exception as e:
             ok = False
             _log('回滚删除新增目录失败 %s：%s' % (p, e))
-            log_error('_rollback_update', e, '回滚删除新增目录失败 %s' % p)
+            _log_err(e, '回滚删除新增目录失败 %s' % p)
     if not ok:
         _log('警告：自动回滚未能完整恢复，请保留备份目录并检查文件权限。')
     return ok
