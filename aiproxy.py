@@ -5317,6 +5317,13 @@ def _safe_extract_zip(zf, destination, max_files=20000,
         raise ValueError('更新包文件数量超过限制（最多 %d 个）' % max_files)
     total_size = 0
     actual_total_size = 0
+    # 先扫描全部 ZIP 元数据，资源限制不通过时不创建任何解压文件。
+    for info in infos:
+        if info.file_size < 0 or info.file_size > max_file_size:
+            raise ValueError('更新包单文件解压大小超过限制：%s' % info.filename[:160])
+        total_size += info.file_size
+        if total_size > max_total_size:
+            raise ValueError('更新包总解压大小超过限制（最多 %d 字节）' % max_total_size)
     for info in infos:
         name = info.filename
         if not name or '\x00' in name:
@@ -5332,11 +5339,6 @@ def _safe_extract_zip(zf, destination, max_files=20000,
         mode = (info.external_attr >> 16) & 0xFFFF
         if (mode & 0o170000) == 0o120000:
             raise ValueError('更新包不允许包含符号链接：%s' % name[:160])
-        if info.file_size < 0 or info.file_size > max_file_size:
-            raise ValueError('更新包单文件解压大小超过限制：%s' % name[:160])
-        total_size += info.file_size
-        if total_size > max_total_size:
-            raise ValueError('更新包总解压大小超过限制（最多 %d 字节）' % max_total_size)
         target = os.path.realpath(os.path.join(root, *[p for p in parts if p]))
         try:
             if os.path.commonpath((root, target)) != root:
