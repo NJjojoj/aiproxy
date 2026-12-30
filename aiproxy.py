@@ -5389,6 +5389,42 @@ def latest_release(force=False):
     return out
 
 
+def _rollback_update(bk, added_files=None, added_dirs=None):
+    """自更新回滚：恢复备份过的旧文件/目录，并删掉这次更新新增的文件与目录。
+    只恢复备份过的文件不够——新版新增的 web/、tools/ 文件会残留在盘上，和旧版程序混在一起。"""
+    for f in UPDATE_FILES:
+        src = os.path.join(bk, f)
+        dst = os.path.join(ROOT, f)
+        try:
+            if os.path.exists(src):
+                shutil.copy2(src, dst)
+            elif os.path.exists(dst):
+                os.remove(dst)          # 更新前没有这个文件（本次新增）→ 删掉
+        except Exception as e:
+            print('回滚恢复失败 %s：%s' % (f, e))
+    for d in UPDATE_DIRS:
+        src = os.path.join(bk, d)
+        dst = os.path.join(ROOT, d)
+        if os.path.exists(src):
+            shutil.rmtree(dst, ignore_errors=True)
+            try:
+                shutil.copytree(src, dst)
+            except Exception as e:
+                print('回滚恢复目录失败 %s：%s' % (d, e))
+    for p in (added_files or []):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception as e:
+            print('回滚删除新增文件失败 %s：%s' % (p, e))
+    for p in sorted(added_dirs or [], key=len, reverse=True):
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+        except Exception:
+            pass
+
+
 def cmd_update(apply=False):
     rel = latest_release(force=True)
     for _ in range(120):   # 等后台拉取结束（最多 60s）
@@ -5463,25 +5499,41 @@ def cmd_update(apply=False):
         if os.path.exists(os.path.join(ROOT, d)):
             shutil.copytree(os.path.join(ROOT, d), os.path.join(bk, d))
     print('旧版已备份：%s' % bk)
-    # 覆盖程序文件
-    for f in UPDATE_FILES:
-        if os.path.exists(os.path.join(cand, f)):
-            shutil.copy2(os.path.join(cand, f), os.path.join(ROOT, f))
-    for d in UPDATE_DIRS:
-        if os.path.exists(os.path.join(cand, d)):
-            _merge_tree(os.path.join(cand, d), os.path.join(ROOT, d))
+    # 覆盖程序文件：记录本次新增的文件/目录，回滚时一并清掉（只恢复备份过的文件会把新版残留留在盘上）；
+    # 任何复制失败都不静默跳过，直接回滚并报错。
+    added_files, added_dirs = [], []
+    try:
+        for f in UPDATE_FILES:
+            srcf = os.path.join(cand, f)
+            if os.path.exists(srcf):
+                dstf = os.path.join(ROOT, f)
+                if not os.path.exists(dstf):
+                    added_files.append(dstf)
+                shutil.copy2(srcf, dstf)
+        for d in UPDATE_DIRS:
+            srcd = os.path.join(cand, d)
+            if os.path.exists(srcd):
+                dstd = os.path.join(ROOT, d)
+                if not os.path.exists(dstd):
+                    added_dirs.append(dstd)
+                else:
+                    for base, ds, fs in os.walk(srcd):
+                        for fn in fs:
+                            p = os.path.join(base, fn)
+                            rel = os.path.relpath(p, srcd)
+                            if not os.path.exists(os.path.join(dstd, rel)):
+                                added_files.append(os.path.join(dstd, rel))
+                _merge_tree(srcd, dstd)
+    except Exception as e:
+        print('复制新版文件失败，已回滚：%s' % e)
+        _rollback_update(bk, added_files, added_dirs)
+        return False
     # 语法自检：新版编译不过就把旧版放回去
     out = subprocess.run([sys.executable, '-m', 'py_compile', os.path.join(ROOT, 'aiproxy.py')],
                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     if out.returncode != 0:
         print('新版编译失败，已回滚：%s' % (out.stderr or '')[-400:])
-        for f in UPDATE_FILES:
-            if os.path.exists(os.path.join(bk, f)):
-                shutil.copy2(os.path.join(bk, f), os.path.join(ROOT, f))
-        for d in UPDATE_DIRS:
-            if os.path.exists(os.path.join(bk, d)):
-                shutil.rmtree(os.path.join(ROOT, d), ignore_errors=True)
-                shutil.copytree(os.path.join(bk, d), os.path.join(ROOT, d))
+        _rollback_update(bk, added_files, added_dirs)
         return False
     shutil.rmtree(tmp, ignore_errors=True)
     print('已更新到 %s。重启控制台后生效（aiproxy.py gui）。' % new)
