@@ -1138,3 +1138,29 @@ tbody tr:hover { background: color-mix(in srgb, var(--acc) 4%, var(--card)); }
   .pages { padding: 14px 12px 24px; }
   .page { width: 100%; }
 }
+
+/* 首页主卡（当前节点状态）：大号下载/上传/运行时长/内核 + 固定 120px 曲线（不截断数字） */
+.page[data-page="home"] .home-dash > .card.hero-bar {
+  display: flex; flex-direction: column; align-items: stretch;
+  grid-template-columns: none; grid-template-rows: none; grid-template-areas: none;
+  gap: 0; padding: 14px 18px 16px; margin-top: 0;
+}
+.page[data-page="home"] .hero-bar .hero-top { display: flex; align-items: flex-start; gap: 12px; }
+.page[data-page="home"] .hero-bar .herobar-node { flex: 1 1 auto; min-width: 0; }
+.page[data-page="home"] .hero-bar .herobar-node .node { font-size: 16px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; }
+.page[data-page="home"] .hero-bar .herobar-actions { display: flex; gap: 6px; align-items: center; flex: none; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.page[data-page="home"] .hero-bar .hero-sub { margin-top: 6px; color: var(--mut); font-size: 12px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.page[data-page="home"] .hero-bar .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px 16px; margin: 14px 0 10px; }
+.page[data-page="home"] .hero-bar .kpi { min-width: 0; }
+.page[data-page="home"] .hero-bar .kpi b { display: block; font-size: clamp(16px, 1.55vw, 24px); line-height: 1.25; font-family: Consolas, "Cascadia Mono", monospace; font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: 0; white-space: nowrap; overflow: visible; text-overflow: clip; }
+.page[data-page="home"] .hero-bar .kpi span { display: block; margin-top: 2px; font-size: 12px; color: var(--mut); white-space: nowrap; }
+.page[data-page="home"] .hero-bar .chart-head { margin: 0 0 4px; }
+.page[data-page="home"] .hero-bar .chart-box { height: 120px; }
+.page[data-page="home"] .hero-bar canvas.chart { width: 100%; height: 120px; display: block; }
+
+/* 接入方式 / 设置页：加载骨架屏（loading 三态之一） */
+.skel { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
+.skel i { display: block; height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--card2) 25%, var(--line) 50%, var(--card2) 75%); background-size: 200% 100%; animation: skel 1.2s ease-in-out infinite; }
+.skel i:nth-child(2) { width: 82%; }
+.skel i:nth-child(3) { width: 64%; }
+@keyframes skel { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
