@@ -1,0 +1,85 @@
+"""自更新 ZIP 安全解压回归测试。
+
+运行：python -m unittest discover -s tests -v
+只从 aiproxy.py 的 AST 取出纯函数，避免导入主程序时初始化代理服务或修改用户配置。
+"""
+import ast
+import os
+import shutil
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+
+SOURCE = Path(__file__).resolve().parents[1] / "aiproxy.py"
+_TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
+_FUNCTION = next(n for n in _TREE.body
+                 if isinstance(n, ast.FunctionDef) and n.name == "_safe_extract_zip")
+_MODULE = ast.Module(body=[_FUNCTION], type_ignores=[])
+ast.fix_missing_locations(_MODULE)
+_NAMESPACE = {"os": os, "shutil": shutil}
+exec(compile(_MODULE, str(SOURCE), "exec"), _NAMESPACE)
+safe_extract = _NAMESPACE["_safe_extract_zip"]
+
+
+class SafeExtractZipTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "out"
+        self.root.mkdir()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_zip(self, entries):
+        archive = Path(self.temp.name) / "test.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for name, data in entries:
+                zf.writestr(name, data)
+        return zipfile.ZipFile(archive)
+
+    def test_extracts_valid_nested_files(self):
+        with self.make_zip([("web/index.html", "中文界面"), ("tools/check.py", "pass")]) as zf:
+            safe_extract(zf, str(self.root))
+        self.assertEqual((self.root / "web/index.html").read_text(encoding="utf-8"), "中文界面")
+        self.assertTrue((self.root / "tools/check.py").is_file())
+
+    def test_rejects_parent_traversal(self):
+        outside = Path(self.temp.name) / "escape.txt"
+        with self.make_zip([("../escape.txt", "bad")]) as zf:
+            with self.assertRaises(ValueError):
+                safe_extract(zf, str(self.root))
+        self.assertFalse(outside.exists())
+
+    def test_rejects_windows_backslash_traversal(self):
+        with self.make_zip([("..\\escape.txt", "bad")]) as zf:
+            with self.assertRaises(ValueError):
+                safe_extract(zf, str(self.root))
+
+    def test_rejects_absolute_and_drive_paths(self):
+        for name in ("/tmp/escape.txt", "C:/Windows/escape.txt", "C:escape.txt"):
+            with self.subTest(name=name):
+                with self.make_zip([(name, "bad")]) as zf:
+                    with self.assertRaises(ValueError):
+                        safe_extract(zf, str(self.root))
+
+    def test_rejects_alternate_data_stream_paths(self):
+        with self.make_zip([("file.txt:payload", "bad")]) as zf:
+            with self.assertRaises(ValueError):
+                safe_extract(zf, str(self.root))
+
+    def test_rejects_symlinks(self):
+        archive = Path(self.temp.name) / "symlink.zip"
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = (0o120777 << 16)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(info, "../outside")
+        with zipfile.ZipFile(archive) as zf:
+            with self.assertRaises(ValueError):
+                safe_extract(zf, str(self.root))
+
+
+if __name__ == "__main__":
+    unittest.main()
