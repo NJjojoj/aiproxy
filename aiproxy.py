@@ -5305,6 +5305,38 @@ UPDATE_DIRS = ('web', 'tools', 'runtime/webview')
 BACKUP_DIR = os.path.join(ROOT, 'run', 'backup')
 
 
+def _safe_extract_zip(zf, destination):
+    """安全解压更新包，拒绝路径穿越、绝对路径、盘符/ADS 路径和符号链接。"""
+    root = os.path.realpath(destination)
+    os.makedirs(root, exist_ok=True)
+    for info in zf.infolist():
+        name = info.filename
+        if not name or '\x00' in name:
+            raise ValueError('更新包包含空路径或 NUL 字符')
+        normalized = name.replace('\\\\', '/')
+        if normalized.startswith('/') or (len(normalized) >= 2 and normalized[1] == ':'):
+            raise ValueError('更新包包含绝对路径：%s' % name[:160])
+        parts = normalized.split('/')
+        if any(part in ('..', '.') for part in parts if part):
+            raise ValueError('更新包包含路径穿越：%s' % name[:160])
+        if ':' in normalized:
+            raise ValueError('更新包包含盘符或 ADS 路径：%s' % name[:160])
+        mode = (info.external_attr >> 16) & 0xFFFF
+        if (mode & 0o170000) == 0o120000:
+            raise ValueError('更新包不允许包含符号链接：%s' % name[:160])
+        target = os.path.realpath(os.path.join(root, *[p for p in parts if p]))
+        try:
+            if os.path.commonpath((root, target)) != root:
+                raise ValueError('更新包解压路径越界：%s' % name[:160])
+        except ValueError:
+            raise ValueError('更新包解压路径越界：%s' % name[:160])
+        if info.is_dir() or normalized.endswith('/'):
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info, 'r') as src, open(target, 'wb') as dst:
+            shutil.copyfileobj(src, dst)
+
 def _copy_over(src, dst):
     """覆盖单个文件：目标被占用（正在运行的 exe/dll）时先改名让位，再把新文件写进去。
     Windows 允许重命名运行中的程序文件，但不允许直接覆盖，所以自更新必须先让位。"""
@@ -5324,16 +5356,16 @@ def _copy_over(src, dst):
 
 
 def _merge_tree(src_dir, dst_dir):
-    """按文件合并目录（不整目录删除重建），供自更新覆盖 web/ tools/ runtime/webview。"""
+    """按文件合并目录；目录创建或文件复制失败均抛错，交由更新事务回滚。"""
     for base, _dirs, files in os.walk(src_dir):
         rel = os.path.relpath(base, src_dir)
         target = dst_dir if rel == '.' else os.path.join(dst_dir, rel)
-        try:
-            os.makedirs(target, exist_ok=True)
-        except Exception:
-            continue
+        os.makedirs(target, exist_ok=True)
         for f in files:
-            _copy_over(os.path.join(base, f), os.path.join(target, f))
+            src = os.path.join(base, f)
+            dst = os.path.join(target, f)
+            if not _copy_over(src, dst):
+                raise OSError('更新文件复制失败：%s' % os.path.relpath(src, src_dir))
 
 
 def _latest_load(force):
@@ -5467,8 +5499,13 @@ def cmd_update(apply=False):
     tmp = os.path.join(RUN, 'update')
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp, exist_ok=True)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        z.extractall(tmp)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            _safe_extract_zip(z, tmp)
+    except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        print('更新包解压失败，已拒绝应用：%s' % e)
+        return False
     # 压缩包可能带一层目录
     cand = tmp
     if not os.path.exists(os.path.join(tmp, 'aiproxy.py')):
