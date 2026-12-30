@@ -224,6 +224,7 @@ DEFAULTS = {
     # 外网组地区偏好（2026-12-25 加，2026-12-29 改 HK 优先）：按顺序优先验证/入选这些地区的节点，
     # 空列表 = 不偏好。只影响候选排序，不否决其它地区；HK 过不了核心站时按 sens/兜底地区自动回退。
     'global_region_prefer': ['HK', 'TW', 'JP', 'SG', 'US'],
+    'theme': 'light',          # 新安装默认使用简约浅色界面；用户可在设置中切换深色/跟随系统
     'log_level': 'info',
     'rule_sets': {'ai': True, 'global': True, 'reject': False},   # 规则开关：AI 域名 / 外网通用域名 / 广告拦截
     'final': 'DIRECT',     # 都不命中时：DIRECT（国内直连，默认）或 PROXY（全局）
@@ -5313,7 +5314,7 @@ def _safe_extract_zip(zf, destination):
         name = info.filename
         if not name or '\x00' in name:
             raise ValueError('更新包包含空路径或 NUL 字符')
-        normalized = name.replace('\\\\', '/')
+        normalized = name.replace('\\', '/')
         if normalized.startswith('/') or (len(normalized) >= 2 and normalized[1] == ':'):
             raise ValueError('更新包包含绝对路径：%s' % name[:160])
         parts = normalized.split('/')
