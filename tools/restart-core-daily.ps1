@@ -56,11 +56,25 @@ if (-not $st0) {
     exit 2
   }
 } else {
-  try {
-    $r = Invoke-RestMethod -Uri ($base + '/api/restart') -Method Post -Headers $hdr -ContentType 'application/json' -Body '{}' -TimeoutSec 30
-  } catch {
-    Log ('失败：/api/restart 调用出错 :: ' + $_.Exception.Message)
-    exit 2
+  $r = $null
+  for ($try = 0; $try -lt 2; $try++) {
+    try {
+      $r = Invoke-RestMethod -Uri ($base + '/api/restart') -Method Post -Headers $hdr -ContentType 'application/json' -Body '{}' -TimeoutSec 30
+      break
+    } catch {
+      $code = 0
+      try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+      if ($try -eq 0 -and $code -eq 403) {
+        try {
+          $html = (Invoke-WebRequest -Uri ($base + '/') -UseBasicParsing -TimeoutSec 10).Content
+          $m = [regex]::Match($html, 'name="aiproxy-token" content="([^"]+)"')
+          if ($m.Success) { $hdr['X-AIProxy-Token'] = $m.Groups[1].Value }
+        } catch { }
+      } else {
+        Log ('失败：/api/restart 调用出错 :: ' + $_.Exception.Message)
+        exit 2
+      }
+    }
   }
   if (-not $r.started) {
     Log ('跳过：任务锁被占用 busy=' + $r.busy)
