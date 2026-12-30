@@ -49,11 +49,25 @@ try {
 } catch { }
 $body = [System.Text.Encoding]::UTF8.GetBytes('{}')
 
-try {
-  $r = Invoke-RestMethod -Uri 'http://127.0.0.1:7899/api/subupdate' -Method Post -Headers $hdr -ContentType 'application/json' -Body $body -TimeoutSec 30
-} catch {
-  Log ('失败：接口不可达（控制台没开？）:: ' + $_.Exception.Message)
-  exit 2
+$r = $null
+for ($try = 0; $try -lt 2; $try++) {
+  try {
+    $r = Invoke-RestMethod -Uri 'http://127.0.0.1:7899/api/subupdate' -Method Post -Headers $hdr -ContentType 'application/json' -Body $body -TimeoutSec 30
+    break
+  } catch {
+    $code = 0
+    try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+    if ($try -eq 0 -and $code -eq 403) {
+      try {
+        $html = (Invoke-WebRequest -Uri 'http://127.0.0.1:7899/' -UseBasicParsing -TimeoutSec 10).Content
+        $m = [regex]::Match($html, 'name="aiproxy-token" content="([^"]+)"')
+        if ($m.Success) { $hdr['X-AIProxy-Token'] = $m.Groups[1].Value }
+      } catch { }
+    } else {
+      Log ('失败：接口不可达（控制台没开？）:: ' + $_.Exception.Message)
+      exit 2
+    }
+  }
 }
 
 if (-not $r.started) { Log ('跳过：任务锁被占用 busy=' + $r.busy); exit 0 }
