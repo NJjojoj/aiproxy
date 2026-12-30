@@ -6,9 +6,15 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$Hdr = @{ 'X-AIProxy-Request' = '1' }
+try {
+    $html = (Invoke-WebRequest -Uri ($Base + '/') -UseBasicParsing -TimeoutSec 10).Content
+    $m = [regex]::Match($html, 'name="aiproxy-token" content="([^"]+)"')
+    if ($m.Success) { $Hdr['X-AIProxy-Token'] = $m.Groups[1].Value }
+} catch { }
 function Post($path, $obj) {
     $j = $obj | ConvertTo-Json -Compress -Depth 5
-    $r = Invoke-WebRequest -Uri ($Base + $path) -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($j)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 60 -UseBasicParsing
+    $r = Invoke-WebRequest -Uri ($Base + $path) -Method Post -Headers $Hdr -Body ([System.Text.Encoding]::UTF8.GetBytes($j)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 60 -UseBasicParsing
     if ($r.Content) { return ($r.Content | ConvertFrom-Json) }
     return $null
 }

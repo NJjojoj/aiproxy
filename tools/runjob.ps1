@@ -1,7 +1,13 @@
 ﻿param([string]$Base = 'http://127.0.0.1:7899', [string]$Op = 'test', [int]$PollSec = 420)
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$r = Invoke-WebRequest -Uri ($Base + '/api/' + $Op) -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 60 -UseBasicParsing
+$hdr = @{ 'X-AIProxy-Request' = '1' }
+try {
+    $html = (Invoke-WebRequest -Uri ($Base + '/') -UseBasicParsing -TimeoutSec 10).Content
+    $m = [regex]::Match($html, 'name="aiproxy-token" content="([^"]+)"')
+    if ($m.Success) { $hdr['X-AIProxy-Token'] = $m.Groups[1].Value }
+} catch { }
+$r = Invoke-WebRequest -Uri ($Base + '/api/' + $Op) -Method Post -Headers $hdr -Body '{}' -ContentType 'application/json' -TimeoutSec 60 -UseBasicParsing
 "start: $($r.Content)"
 $j = $r.Content | ConvertFrom-Json
 if (-not $j.job) { "no job (busy=$($j.busy))"; exit 1 }
