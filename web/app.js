@@ -409,9 +409,19 @@ function prioRowHtml(s) {
   return prio ? '<div class="prio-row"><span class="prio-tag" title="验证目标列表第一条：优先验证、优先判定">优先</span>' +
     verifyChipHtml(prio, (s.last_verify || {})[prio.name], 'ai', true) + '</div>' : '';
 }
+function pickProgressHtml(s) {
+  const p = (s && s.pick_progress) || {};
+  if (!s || !(s.testing || s.busy === 'test') || !p.stage) return '';
+  const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+  return '<div class="pick-prog" style="margin-top:8px">' +
+    '<div class="mut" style="font-size:12px">智能优选进度：<b>' + pct + '%</b> · ' + (p.group ? esc(p.group) + ' · ' : '') + esc(p.stage) + '</div>' +
+    '<div style="height:6px;background:rgba(127,127,127,.25);border-radius:3px;overflow:hidden;margin-top:4px">' +
+    '<div style="height:100%;width:' + pct + '%;background:#4c8dff;transition:width .3s"></div></div></div>';
+}
 function renderTests(light) {
   const s = UI.status; const el = pg('tests'); if (!s) { el.innerHTML = '<div class="empty">加载中…</div>'; return; }
   const sig = [s.running, s.busy, s.pinned, s.selected, s.nodes_alive, s.nodes_total, s.last_test,
+    JSON.stringify(s.pick_progress || {}),
     JSON.stringify(s.last_verify || {}), JSON.stringify(s.global_verify || {}), JSON.stringify(s.bad || {}), JSON.stringify(s.bad_global || {}),
     s.claude_region || '', s.global_pinned || '', s.watch_global_ok || 0, JSON.stringify(s.geo_info || {}), s.exit_geo || '', JSON.stringify(s.ai_geo_info || {}), s.ai_exit_geo || '',
     UI_targets ? JSON.stringify(UI_targets) : ''].join('|');
@@ -437,6 +447,7 @@ function renderTests(light) {
     <div class="card"><h2>节点延迟测试 <span class="right"><span class="mut">${s.nodes_alive}/${s.nodes_total} 存活</span></span></h2>
       <div class="mut" style="font-size:12px">测全部延迟只刷新每个节点的延迟；智能优选会按延迟排序 → 真实端点验证 → 固定最快的可用节点。当前：${esc(s.pinned || s.selected || '未选择')}${s.pinned ? '（已固定）' : '（自动）'}</div>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="delayall" ${busy || !running ? 'disabled' : ''}>⟳ 测全部延迟</button><button class="btn primary" data-act="test" ${busy || !running ? 'disabled' : ''}>⚡ 智能优选</button></div>
+      ${pickProgressHtml(s)}
     </div>
     <div class="card"><h2>出口地区（按 IP 粗判）</h2>
       <div id="tests-geo">${geoCardHtml(s, true)}</div>
@@ -457,7 +468,7 @@ function dnsCheckHtml() {
 }
 function renderHome(light) {
   const s = UI.status; const el = pg('home'); if (!s) { el.innerHTML = '<div class="empty">加载中…</div>'; return; }
-  const sig = [s.running, s.pinned, s.selected, s.mode, s.busy, s.sysproxy && s.sysproxy.enabled, s.autostart, s.nodes_alive, s.nodes_total,
+  const sig = [s.running, s.pinned, s.selected, s.mode, s.busy, JSON.stringify(s.pick_progress || {}), s.sysproxy && s.sysproxy.enabled, s.autostart, s.nodes_alive, s.nodes_total,
     JSON.stringify(s.tun || {}), JSON.stringify(s.dns || {}), JSON.stringify(s.last_verify), JSON.stringify(s.global_verify || {}), s.watchdog_ok, s.watch_interval, JSON.stringify(s.breaker || {}), s.uptime >= 60 ? Math.floor(s.uptime / 60) : 0,
     s.port, s.rules_count, s.core_version, s.claude_region || '', s.exit_geo || '', JSON.stringify(s.sys_info || {}),
     JSON.stringify(s.alerts || []), JSON.stringify(s.stats_today || {}), s.global_pinned || '', s.global_selected || '',
@@ -502,6 +513,7 @@ function renderHome(light) {
       <button class="btn sm" data-act="restart" ${s.busy ? 'disabled' : ''}>↻ 重启</button>
     </div>
     </div>
+    ${pickProgressHtml(s)}
     <div class="chart-head"><span id="chart-peak">峰值 —</span><span class="mut chart-legend">最近 2 分钟 · <i class="lg down"></i>下载 <i class="lg up"></i>上传</span></div>
     <canvas class="chart" id="chart"></canvas>
   </div>
