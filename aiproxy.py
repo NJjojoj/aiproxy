@@ -6070,23 +6070,50 @@ def release_notes(ver):
     return ' '.join(ln.strip() for ln in m.group(1).strip().splitlines() if ln.strip())
 
 
+PACK_ROOT_FILES = ('aiproxy.py', 'aiproxy.cmd', 'aiproxy.ico', '_relaunch_console.vbs',
+                   'README.md', 'CHANGELOG.md', '交付说明.md', 'tw_nodes.yaml')
+PACK_DIRS = ('rules', 'web', 'runtime', 'bin')
+PACK_TOOL_FILES = ('auto_release.cmd', 'make_icon.py', 'reselect.ps1', 'restart-core-daily.ps1',
+                   'runjob.ps1', 'rv_sync.py', 'shoot.ps1', 'smoke_test.py',
+                   'subupdate-auto.ps1', 'subupdate-auto6h.ps1', 'ur_ensure.py', 'ur_sync.py',
+                   'us-guard.ps1', 'uihost/UiHost.cs', 'uihost/shot.cs')
+PACK_SKIP_DIRS = ('.WebView2', '__pycache__', '.git')
+
+
 def cmd_pack():
-    """打包发行件 dist\aiproxy-<ver>-win-x64.zip（自包含：程序 + runtime 运行时 + bin 内核 + 规则/页面/工具，不含 run/ 配置与日志）+ latest.json，上传到仓库根目录即可供下载与自更新。"""
+    """打包发行件 dist\aiproxy-<ver>-win-x64.zip（按显式白名单打入程序 + runtime 运行时 + bin 内核 + 规则/页面/工具/文档，不含 run/ 配置与日志）+ latest.json，上传到仓库根目录即可供下载与自更新。"""
     dist = os.path.join(ROOT, 'dist')
     os.makedirs(dist, exist_ok=True)
     name = 'aiproxy-%s-win-x64.zip' % VERSION
     zp = os.path.join(dist, name)
-    files = [f for f in UPDATE_FILES + ('tw_nodes.yaml', 'aiproxy.ico') if os.path.exists(os.path.join(ROOT, f))]
-    dirs = [d for d in ('rules', 'web', 'tools', 'runtime', 'bin') if os.path.exists(os.path.join(ROOT, d))]
+
+    def _skip(fname):
+        return fname.endswith('.pyc') or '.bak' in fname or '.old-' in fname
+
+    def _add(z, rel):
+        p = os.path.join(ROOT, rel.replace('/', os.sep))
+        if os.path.isfile(p) and not _skip(os.path.basename(p)):
+            z.write(p, 'aiproxy/' + rel)
+
     with zipfile.ZipFile(zp, 'w', zipfile.ZIP_DEFLATED) as z:
-        for f in files:
-            z.write(os.path.join(ROOT, f), 'aiproxy/' + f)
-        for d in dirs:
-            for base, ds, fs in os.walk(os.path.join(ROOT, d)):
+        for f in PACK_ROOT_FILES:
+            _add(z, f)
+        docs_dir = os.path.join(ROOT, 'docs')
+        if os.path.isdir(docs_dir):
+            for f in sorted(os.listdir(docs_dir)):
+                if f.endswith('.md'):
+                    _add(z, 'docs/' + f)
+        for f in PACK_TOOL_FILES:
+            _add(z, 'tools/' + f)
+        for d in PACK_DIRS:
+            base_dir = os.path.join(ROOT, d)
+            if not os.path.isdir(base_dir):
+                continue
+            for base, ds, fs in os.walk(base_dir):
                 # 跳过 WebView2 用户数据目录、Python 缓存与本地备份：运行期缓存含本机状态，备份文件不该进发行包
-                ds[:] = [x for x in ds if not x.endswith('.WebView2') and x != '__pycache__']
-                for f in fs:
-                    if f.endswith('.pyc') or '.bak' in f or '.old-' in f:
+                ds[:] = [x for x in ds if x not in PACK_SKIP_DIRS and not x.endswith('.WebView2')]
+                for f in sorted(fs):
+                    if _skip(f):
                         continue
                     p = os.path.join(base, f)
                     z.write(p, 'aiproxy/' + os.path.relpath(p, ROOT).replace('\\', '/'))
