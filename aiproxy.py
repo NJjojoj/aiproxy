@@ -5346,8 +5346,18 @@ def _safe_extract_zip(zf, destination, max_files=20000,
             os.makedirs(target, exist_ok=True)
             continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        written = 0
         with zf.open(info, 'r') as src, open(target, 'wb') as dst:
-            shutil.copyfileobj(src, dst)
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                total_size_actual = locals().get('_actual_total_size', 0) + len(chunk)
+                if written > max_file_size or total_size_actual > max_total_size:
+                    raise ValueError('更新包实际解压数据超过资源限制：%s' % name[:160])
+                _actual_total_size = total_size_actual
+                dst.write(chunk)
 
 def _copy_over(src, dst):
     """覆盖单个文件：目标被占用（正在运行的 exe/dll）时先改名让位，再把新文件写进去。
