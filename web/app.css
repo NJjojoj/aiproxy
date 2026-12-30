@@ -1042,3 +1042,99 @@ table.tbl.conn-tbl { table-layout: fixed; }
   .page[data-page="home"] .hd-ip,
   .page[data-page="home"] .hd-quick { grid-column: 1; }
 }
+
+
+/* B 方案：简约浅色界面统一优化；显式深色主题仍使用原有配色 */
+html[data-theme="light"] {
+  --bg: #f5f7fb; --side: #fff; --card: #fff; --card2: #f8faff;
+  --line: #e7ebf2; --line2: #d8dfeb; --fg: #202938; --mut: #748096;
+  --acc: #3478f6; --acc2: #5b8ff9; --ok: #16a36a; --warn: #c88916; --bad: #dc5353;
+  --chip: #f0f4fa; --shadow: 0 8px 26px rgba(31,55,91,.055);
+  --topbar: rgba(255,255,255,.9); --on-acc: #fff;
+}
+@media (prefers-color-scheme: light) {
+  html:not([data-theme="dark"]) {
+    --bg: #f5f7fb; --side: #fff; --card: #fff; --card2: #f8faff;
+    --line: #e7ebf2; --line2: #d8dfeb; --fg: #202938; --mut: #748096;
+    --acc: #3478f6; --acc2: #5b8ff9; --ok: #16a36a; --warn: #c88916; --bad: #dc5353;
+    --chip: #f0f4fa; --shadow: 0 8px 26px rgba(31,55,91,.055);
+    --topbar: rgba(255,255,255,.9); --on-acc: #fff;
+  }
+}
+body { letter-spacing: .01em; }
+.app { grid-template-columns: 232px minmax(0, 1fr); }
+.side { padding: 18px 12px 12px; }
+.brand { gap: 11px; padding: 5px 9px 22px; }
+.brand-logo { width: 36px; height: 36px; }
+.brand-text b { font-size: 16px; letter-spacing: -.02em; }
+.brand-text span { margin-top: 4px; font-size: 10.5px; }
+.nav { gap: 4px; }
+.nav-item {
+  min-height: 42px; padding: 9px 13px; border-radius: 10px; gap: 12px;
+  font-size: 13px; transition: background .16s ease, color .16s ease, transform .16s ease;
+}
+.nav-item svg { width: 19px; height: 19px; }
+html[data-theme="light"] .nav-item.active { background: #edf4ff; color: #2869df; }
+@media (prefers-color-scheme: light) {
+  html:not([data-theme="dark"]) .nav-item.active { background: #edf4ff; color: #2869df; }
+}
+.nav-item:hover { transform: translateX(1px); }
+.side-stats {
+  margin: 18px 4px 12px; padding: 11px 10px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card2);
+}
+.ss-item { padding: 4px 0; }
+.ss-item b { font-variant-numeric: tabular-nums; }
+.topbar {
+  min-height: 62px; padding: 12px 26px; background: var(--topbar);
+  border-bottom-color: var(--line); backdrop-filter: blur(14px);
+}
+.topbar-title { align-items: center; gap: 12px; }
+.topbar-title h1 { font-size: 20px; letter-spacing: -.025em; }
+.topbar-title .sub { font-size: 12px; }
+.pages { padding: 24px 26px 32px; }
+.page { max-width: 1600px; margin: 0 auto; }
+.card {
+  border: 1px solid var(--line); border-radius: 13px;
+  background: var(--card); box-shadow: var(--shadow);
+}
+.card h2 { font-size: 13px; font-weight: 650; }
+.btn, button.btn { min-height: 34px; border-radius: 8px; transition: background .15s, border-color .15s, box-shadow .15s, transform .15s; }
+.btn:hover, button.btn:hover { transform: translateY(-1px); }
+.input, input, select, textarea { border-radius: 8px; border-color: var(--line2); }
+input:focus, select:focus, textarea:focus, .input:focus {
+  outline: none; border-color: var(--acc);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 13%, transparent);
+}
+table { border-collapse: separate; border-spacing: 0; }
+th { color: var(--mut); font-weight: 600; }
+tbody tr:hover { background: color-mix(in srgb, var(--acc) 4%, var(--card)); }
+.modal { border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 70px rgba(20,35,60,.2); }
+.modal-head, .modal-foot { padding: 16px 20px; }
+.modal-body { padding: 18px 20px; }
+.toast { border-radius: 10px; box-shadow: var(--shadow); }
+:focus-visible { outline-color: var(--acc); }
+@media (max-width: 1100px) {
+  .app { grid-template-columns: 204px minmax(0, 1fr); }
+  .topbar { padding-inline: 20px; }
+  .pages { padding: 20px; }
+}
+@media (max-width: 760px) {
+  .app { display: flex; flex-direction: column; height: auto; min-height: 100vh; }
+  .side {
+    position: sticky; top: 0; z-index: 20; padding: 8px 10px;
+    border-right: 0; border-bottom: 1px solid var(--line);
+  }
+  .brand { padding: 2px 4px 8px; }
+  .brand-logo { width: 29px; height: 29px; }
+  .brand-text b { font-size: 14px; }
+  .brand-text span, .side-stats, .side-foot { display: none; }
+  .nav { flex-direction: row; overflow-x: auto; gap: 5px; padding-bottom: 2px; scrollbar-width: thin; }
+  .nav-item { flex: 0 0 auto; min-height: 36px; padding: 7px 10px; }
+  .nav-item svg { width: 16px; height: 16px; }
+  .main { height: auto; min-height: calc(100vh - 90px); }
+  .topbar { min-height: 54px; padding: 10px 14px; }
+  .topbar-title h1 { font-size: 17px; }
+  .pages { padding: 14px 12px 24px; }
+  .page { width: 100%; }
+}
