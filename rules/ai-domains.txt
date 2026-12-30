@@ -300,3 +300,6 @@ sider.ai
 
 # tt2066.top（Master 2026-12-30）：ai.tt2066.top/model-plaza 直连返回 403，走 AI 组（硬锁美国）
 tt2066.top
+
+# developers.cloudflare.com（Master 2026-12-30 打不开）：经内核 DIRECT / PROXY 组（HK 节点）均 000 超时，走 AI 组（US 实测 3/3 200）
+developers.cloudflare.com
