@@ -8,19 +8,43 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "aiproxy.py"
 _TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
-_FUNCTION = next(n for n in _TREE.body
-                 if isinstance(n, ast.FunctionDef) and n.name == "_safe_extract_zip")
-_MODULE = ast.Module(body=[_FUNCTION], type_ignores=[])
+_FUNCTIONS = [n for n in _TREE.body if isinstance(n, ast.FunctionDef)
+              and n.name in ("_safe_extract_zip", "_rollback_update")]
+_MODULE = ast.Module(body=_FUNCTIONS, type_ignores=[])
 ast.fix_missing_locations(_MODULE)
-_NAMESPACE = {"os": os, "shutil": shutil}
+_NAMESPACE = {"os": os, "shutil": shutil, "UPDATE_FILES": ("app.py",),
+              "UPDATE_DIRS": (), "ROOT": ""}
 exec(compile(_MODULE, str(SOURCE), "exec"), _NAMESPACE)
 safe_extract = _NAMESPACE["_safe_extract_zip"]
+rollback_update = _NAMESPACE["_rollback_update"]
+
+
+class FakeZipInfo:
+    def __init__(self, filename, file_size):
+        self.filename = filename
+        self.file_size = file_size
+        self.external_attr = 0
+
+    def is_dir(self):
+        return False
+
+
+class FakeZip:
+    def __init__(self, infos):
+        self.infos = infos
+
+    def infolist(self):
+        return self.infos
+
+    def open(self, *_args):
+        raise AssertionError("资源限制应在读取文件内容前触发")
 
 
 class SafeExtractZipTests(unittest.TestCase):
@@ -79,6 +103,40 @@ class SafeExtractZipTests(unittest.TestCase):
         with zipfile.ZipFile(archive) as zf:
             with self.assertRaises(ValueError):
                 safe_extract(zf, str(self.root))
+
+
+    def test_rejects_too_many_entries(self):
+        zf = FakeZip([FakeZipInfo("a", 0), FakeZipInfo("b", 0)])
+        with self.assertRaises(ValueError):
+            safe_extract(zf, str(self.root), max_files=1)
+
+    def test_rejects_single_file_size_limit(self):
+        zf = FakeZip([FakeZipInfo("large.bin", 11)])
+        with self.assertRaises(ValueError):
+            safe_extract(zf, str(self.root), max_file_size=10)
+
+    def test_rejects_total_uncompressed_size_limit(self):
+        zf = FakeZip([FakeZipInfo("a.bin", 6), FakeZipInfo("b.bin", 6)])
+        with self.assertRaises(ValueError):
+            safe_extract(zf, str(self.root), max_total_size=10)
+
+    def test_rollback_restores_previous_file(self):
+        backup = Path(self.temp.name) / "backup"
+        backup.mkdir()
+        (backup / "app.py").write_text("old", encoding="utf-8")
+        (self.root / "app.py").write_text("new", encoding="utf-8")
+        namespace = dict(_NAMESPACE, ROOT=str(self.root))
+        self.assertTrue(namespace["_rollback_update"](str(backup)))
+        self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "old")
+
+    def test_rollback_reports_restore_failure(self):
+        backup = Path(self.temp.name) / "backup"
+        backup.mkdir()
+        (backup / "app.py").write_text("old", encoding="utf-8")
+        namespace = dict(_NAMESPACE, ROOT=str(self.root))
+        with mock.patch("shutil.copy2", side_effect=PermissionError("locked")):
+            self.assertFalse(namespace["_rollback_update"](str(backup)))
+
 
 
 if __name__ == "__main__":
