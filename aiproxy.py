@@ -231,6 +231,9 @@ DEFAULTS = {
     'close_action': 'ask',
     # 启动控制台时自动清理内嵌 Edge 窗口的缓存（run/edge-profile；保留 Default 里的界面偏好），防目录无限膨胀
     'cache_auto_clean': True,
+    # 自动清理失效节点（1.1.19，Master 2026-12-30）：全量测速（外网组 PROXY-AUTO，含全部节点）连续
+    # DEAD_PRUNE_ROUNDS 轮都不通的节点，写回订阅缓存时按名字剔除（mihomo 不再加载）；DEAD_PRUNE_TTL 秒后放回重测。
+    'auto_prune_dead': True,
     'tun_enabled': False,      # TUN 模式：网络层虚拟网卡接管，所有应用免配置走代理（需管理员权限）
     # 允许局域网设备共用代理（2026-12-29 加：手机 Telegram 在 Wi-Fi 下连不上，手机代理指向 PC:7898）。
     # 默认关；开时内核监听 0.0.0.0（bind-address 0.0.0.0），控制台 API 仍只听 127.0.0.1（带 secret）。
@@ -455,6 +458,11 @@ BAD_TTL = 1800
 # 连续两轮都测得通的节点才值得花验证预算。达标池为空时回退全量（冷启动 / 新源首采不能死锁）。
 STREAK_MIN = 2
 
+# 自动清理失效节点（1.1.19）：全量测速连续 DEAD_PRUNE_ROUNDS 轮都不通的节点从池子里剔除
+# （写回订阅缓存时按名字过滤），DEAD_PRUNE_TTL 秒后放回池子重新测一轮。
+DEAD_PRUNE_ROUNDS = 2
+DEAD_PRUNE_TTL = 21600
+
 
 def _prune_bad(st):
     """剔除超过 BAD_TTL 的坏节点条目；非时间戳旧值保留。返回是否有改动。"""
@@ -466,6 +474,12 @@ def _prune_bad(st):
             continue
         for k in [k for k, v in b.items() if isinstance(v, (int, float)) and now - v > BAD_TTL]:
             b.pop(k, None)
+            changed = True
+    # 自动清理的失效节点 TTL 到了就放回池子（下一轮测速重新判断）
+    dp = st.get('dead_pruned')
+    if isinstance(dp, dict):
+        for k in [k for k, v in dp.items() if isinstance(v, (int, float)) and now - v > DEAD_PRUNE_TTL]:
+            dp.pop(k, None)
             changed = True
     return changed
 
@@ -2486,19 +2500,97 @@ def _filter_sub_text(text, c):
     return _filter_conf_text(text, c)
 
 
+def _dead_pruned_names():
+    """当前被自动清理剔除的节点名集合（TTL 内的）；过期条目已在 state() 的 _prune_bad 里释放。"""
+    dp = state().get('dead_pruned')
+    return set(dp.keys()) if isinstance(dp, dict) else set()
+
+
+def _filter_conf_text_names(text, names):
+    """从 Clash YAML 文本的顶层 proxies: 列表里删掉名字在 names 里的条目。
+    返回 (新文本|None, 删除数)；不依赖 YAML 库，块切分同 _filter_conf_text。"""
+    if not names:
+        return None, 0
+    lines = text.splitlines(True)
+    pi = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^['\"]?proxies['\"]?\s*:\s*$", ln.rstrip('\r\n')):
+            pi = i
+            break
+    if pi is None:
+        return None, 0
+    head = lines[:pi + 1]
+    j = pi + 1
+    while j < len(lines):
+        ln = lines[j]
+        if ln.strip() and not _ITEM.match(ln) and _TOP_KEY.match(ln):
+            break
+        j += 1
+    body, tail = lines[pi + 1:j], lines[j:]
+    starts = [k for k, ln in enumerate(body) if _ITEM.match(ln)]
+    if not starts:
+        return None, 0
+    segs = []
+    if starts[0] > 0:
+        segs.append((False, body[:starts[0]]))
+    for idx, st in enumerate(starts):
+        en = starts[idx + 1] if idx + 1 < len(starts) else len(body)
+        segs.append((True, body[st:en]))
+    out, dropped = [], 0
+    for is_item, blk in segs:
+        if not is_item:
+            out.extend(blk)
+            continue
+        if _conf_name(''.join(blk)) in names:
+            dropped += 1
+            continue
+        out.extend(blk)
+    if dropped == 0:
+        return None, 0
+    return ''.join(head + out + tail), dropped
+
+
+def _filter_sub_text_names(text, names):
+    """过滤订阅缓存文本（Clash YAML 或 JSON {'proxies': [...]}）里名字在 names 的节点。"""
+    if not names:
+        return None, 0
+    if text.lstrip().startswith('{'):
+        try:
+            d = json.loads(text)
+        except Exception:
+            d = None
+        if isinstance(d, dict) and isinstance(d.get('proxies'), list):
+            kept = [n for n in d['proxies'] if not (isinstance(n, dict) and n.get('name') in names)]
+            dropped = len(d['proxies']) - len(kept)
+            if dropped == 0:
+                return None, 0
+            d['proxies'] = kept
+            return json.dumps(d, ensure_ascii=False), dropped
+    return _filter_conf_text_names(text, names)
+
+
 def _sanitize_sub_file(path, c):
-    """把已缓存订阅里被排除的节点（类型 + 地区规则）清掉，返回删除数。"""
+    """把已缓存订阅里被排除的节点（类型 + 地区规则 + 自动清理的失效节点）清掉，返回删除数。"""
     try:
         with open(path, 'r', encoding='utf-8', errors='ignore') as f:
             text = f.read()
     except Exception:
         return 0
-    ft, dropped, kept = _filter_sub_text(text, c)
-    if ft is None or dropped == 0:
+    dropped = 0
+    if c.get('auto_prune_dead', True):
+        pruned = _dead_pruned_names()
+        if pruned:
+            ft0, d0 = _filter_sub_text_names(text, pruned)
+            if ft0 is not None and d0:
+                text, dropped = ft0, dropped + d0
+    ft, d1, kept = _filter_sub_text(text, c)
+    if ft is not None and d1:
+        text, dropped = ft, dropped + d1
+    if dropped == 0:
         return 0
     try:
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
-            f.write(ft)
+            f.write(text)
     except Exception:
         return 0
     return dropped
@@ -3827,6 +3919,41 @@ def test_all_delays(workers=8, timeout=None, group=None):
                      alive_total=len(alive_n), nodes_total=len(nodes))
     except Exception:
         pass
+    # 自动清理失效节点（1.1.19）：只有全量测速（PROXY-AUTO 组含全部节点）才计连续失败，避免只测了
+    # AI 池（AUTO 组排除 HK 等）时把别的地区节点误判成死节点。连续 DEAD_PRUNE_ROUNDS 轮不通 →
+    # 记入 dead_pruned，下次生成配置时从订阅缓存里剔除，TTL 到了自动放回重测。
+    if group_ok and group == GROUP_G_AUTO and cfg().get('auto_prune_dead', True):
+        try:
+            st = state()
+            alive_set = set(got.keys())
+            streak = st.get('dead_streak') if isinstance(st.get('dead_streak'), dict) else {}
+            pr = st.get('dead_pruned') if isinstance(st.get('dead_pruned'), dict) else {}
+            names_all = set()
+            newly = []
+            for n in nodes:
+                nm = n.get('name') or ''
+                if not nm:
+                    continue
+                names_all.add(nm)
+                if nm in alive_set:
+                    streak.pop(nm, None)
+                else:
+                    cnt = int(streak.get(nm) or 0) + 1
+                    streak[nm] = cnt
+                    if cnt >= DEAD_PRUNE_ROUNDS and nm not in pr:
+                        pr[nm] = time.time()
+                        newly.append(nm)
+            for k in [k for k in streak if k not in names_all]:
+                streak.pop(k, None)
+            st['dead_streak'] = streak
+            st['dead_pruned'] = pr
+            if newly:
+                st['dead_prune_pending'] = True
+                print('[自动清理] 连续 %d 轮测速不通的 %d 个节点已记入剔除名单（%d 小时后放回重测）'
+                      % (DEAD_PRUNE_ROUNDS, len(newly), DEAD_PRUNE_TTL // 3600))
+            save_state()
+        except Exception as e:
+            print('[自动清理] 记录失败（忽略）：%s' % e)
     return nodes
 
 
@@ -4491,6 +4618,16 @@ def cmd_test(top=6, do_global=True):
     if do_global:
         print('外网组优选...')
         pick_global()
+        # 自动清理：这轮全量测速新剔除的失效节点，热重载一次让内核不再加载它们（不重选，保留固定节点）
+        try:
+            st = state()
+            if st.get('dead_prune_pending'):
+                st['dead_prune_pending'] = False
+                save_state()
+                print('[自动清理] 热重载配置，剔除失效节点…')
+                cmd_reload(pick=False)
+        except Exception as e:
+            print('[自动清理] 热重载失败（忽略）：%s' % e)
     print('用时 %.0fs' % (time.time() - t0))
     return chosen is not None
 
