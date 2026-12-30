@@ -28,7 +28,7 @@ aiproxy — AI 专用轻量代理（mihomo / Clash Meta 内核）
 import os, sys, json, time, re, io, base64, secrets, shutil, subprocess, threading, socket
 import datetime
 import urllib.request, urllib.parse, urllib.error, http.server, hashlib, zipfile, ctypes
-import gzip, platform, zlib
+import gzip, platform, zlib, copy, functools
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -63,6 +63,12 @@ PID_PATH = os.path.join(RUN, 'mihomo.pid')
 GUI_PID_PATH = os.path.join(RUN, 'gui.pid')
 EDGE_PID_PATH = os.path.join(RUN, 'edge.pid')
 LOG_PATH = os.path.join(LOGS, 'mihomo.log')
+ERROR_LOG_PATH = os.path.join(LOGS, 'error.log')
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 3
+ERROR_LOG_MAX_BYTES = 5 * 1024 * 1024
+ERROR_LOG_BACKUPS = 3
+_LOG_IO_LOCK = threading.Lock()
 GEO_SITE_PATH = os.path.join(RUN, 'geosite.dat')
 RULES_PATH = os.path.join(ROOT, 'rules', 'ai-domains.txt')
 RULES_GOOGLE_PATH = os.path.join(ROOT, 'rules', 'google-domains.txt')
@@ -380,6 +386,102 @@ GLOBAL_CORE = [0, 1, 2, 3]   # 已废弃：core 项改由 config.verify_global �
 SPEED_URL = 'https://dl.google.com/android/repository/repository2-3.xml'
 
 
+def _rotate_log(path, max_bytes=None, backups=None):
+    """按大小轮转单个日志：path -> path.1 -> ... -> path.<backups>，超出份数的旧文件删除。
+    未达阈值/文件不存在返回 False，发生轮转返回 True；任何 I/O 错误都吞掉，绝不抛异常。"""
+    max_bytes = LOG_MAX_BYTES if max_bytes is None else max_bytes
+    backups = LOG_BACKUPS if backups is None else backups
+    try:
+        if not os.path.exists(path) or os.path.getsize(path) < max_bytes:
+            return False
+        backups = max(0, int(backups))
+        if backups == 0:
+            os.remove(path)
+            return True
+        oldest = '%s.%d' % (path, backups)
+        if os.path.exists(oldest):
+            os.remove(oldest)
+        for i in range(backups - 1, 0, -1):
+            src = '%s.%d' % (path, i)
+            if os.path.exists(src):
+                os.replace(src, '%s.%d' % (path, i + 1))
+        os.replace(path, path + '.1')
+        return True
+    except Exception:
+        return False
+
+
+def rotate_logs_dir(logs_dir=None, max_bytes=None, backups=None, skip=()):
+    """把 logs/ 下所有达到阈值的日志（含 error.log、mihomo.log、gui.*.log、subupd.log 等）轮转。
+    跳过已经是轮转备份的文件（*.1/*.2/...）与 skip 中的活动日志。返回实际轮转的文件名列表。"""
+    d = logs_dir or LOGS
+    max_bytes = LOG_MAX_BYTES if max_bytes is None else max_bytes
+    backups = LOG_BACKUPS if backups is None else backups
+    rotated = []
+    skip = set(skip or ())
+    try:
+        names = sorted(os.listdir(d))
+    except Exception:
+        return rotated
+    with _LOG_IO_LOCK:
+        for name in names:
+            if name in skip or re.search(r'\.\d+$', name):
+                continue
+            p = os.path.join(d, name)
+            try:
+                if not os.path.isfile(p):
+                    continue
+            except Exception:
+                continue
+            if _rotate_log(p, max_bytes, backups):
+                rotated.append(name)
+    return rotated
+
+
+def log_error(func, exc=None, msg=''):
+    """把异常/失败路径写入 logs/error.log：时间 + 函数名 + 消息 + 异常堆栈，并按大小轮转。
+    写日志本身绝不能影响业务流程：任何错误都吞掉。"""
+    try:
+        os.makedirs(LOGS, exist_ok=True)
+        now = time.strftime('%Y-%m-%d %H:%M:%S')
+        text_msg = str(msg or '')
+        if exc is not None and not text_msg:
+            text_msg = str(exc)
+        if not text_msg:
+            text_msg = 'error'
+        parts = ['===== %s [%s] %s' % (now, func, text_msg)]
+        if exc is not None:
+            if isinstance(exc, BaseException):
+                tb = ''.join(__import__('traceback').format_exception(type(exc), exc, exc.__traceback__)).rstrip()
+            else:
+                tb = str(exc).rstrip()
+            if tb:
+                parts.append(tb)
+        elif sys.exc_info()[0] is not None:
+            tb = __import__('traceback').format_exc().rstrip()
+            if tb:
+                parts.append(tb)
+        payload = '\n'.join(parts) + '\n'
+        with _LOG_IO_LOCK:
+            _rotate_log(ERROR_LOG_PATH, ERROR_LOG_MAX_BYTES, ERROR_LOG_BACKUPS)
+            with open(ERROR_LOG_PATH, 'a', encoding='utf-8') as f:
+                f.write(payload)
+    except Exception:
+        pass
+
+
+def log_errors(fn):
+    """装饰器：关键入口的未捕获异常写入 error.log 后继续抛出，不改变原行为。"""
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            log_error(fn.__name__, e, '未捕获异常')
+            raise
+    return _wrapped
+
+
 def speed_target():
     """下载测速目标：settings.speed_url 可改，留空/异常回落内置 Google 源。"""
     try:
@@ -491,26 +593,28 @@ def _streak_update(st, key, alive_names):
     """记一轮延迟测速的存活连击：活节点计数 +1，缺席（这轮测死 / 被订阅移除）即清零重新计数。
     key 用 'alive_streak'（AI 组）/ 'alive_streak_global'（外网组），与 bad / bad_global 同一套 state 结构；
     两组候选集不同（AUTO 组排除 HK 等，PROXY-AUTO 组含全部节点），分开记避免互相清零。"""
-    hist = st.get(key)
-    if not isinstance(hist, dict):
-        hist = {}
-    alive = set(alive_names)
-    for name in alive:
-        hist[name] = int(hist.get(name) or 0) + 1
-    for name in [k for k in hist if k not in alive]:
-        hist.pop(name, None)
-    st[key] = hist
-    save_state()
-    return hist
+    with _STATE_LOCK:
+        hist = st.get(key)
+        if not isinstance(hist, dict):
+            hist = {}
+        alive = set(alive_names)
+        for name in alive:
+            hist[name] = int(hist.get(name) or 0) + 1
+        for name in [k for k in hist if k not in alive]:
+            hist.pop(name, None)
+        st[key] = hist
+        save_state()
+        return hist
 
 
 def _streak_admit(st, key, alive):
     """进池门槛：连续 STREAK_MIN 轮存活的节点才进验证池；达标池为空时回退全量存活节点，
     冷启动 / 新源首采 / 全体刚抖动一轮时不会把优选锁死。返回 (入池节点, 是否启用门槛)。"""
-    hist = st.get(key)
-    if not isinstance(hist, dict):
-        hist = {}
-    ready = [n for n in alive if int(hist.get(n['name']) or 0) >= STREAK_MIN]
+    with _STATE_LOCK:
+        hist = st.get(key)
+        if not isinstance(hist, dict):
+            hist = {}
+        ready = [n for n in alive if int(hist.get(n['name']) or 0) >= STREAK_MIN]
     if ready:
         return ready, True
     return alive, False
@@ -518,53 +622,58 @@ def _streak_admit(st, key, alive):
 
 _state = None
 _state_mtime = 0.0
+_STATE_LOCK = threading.RLock()   # 状态读-改-写全链路锁（可重入：state()/save_state() 内部也加锁）
+
+
 def state():
     global _state, _state_mtime
-    # 多进程一致性：磁盘 state.json 被其他实例/命令行更新后（mtime 更新），内存缓存自动重载，避免界面一直显示旧固定节点/旧验证结果
-    try:
-        mt = os.path.getmtime(STATE_PATH)
-    except Exception:
-        mt = 0.0
-    if _state is None or mt > _state_mtime:
-        fresh = load_json(STATE_PATH, {'pinned': '', 'bad': {}, 'last_verify': {}, 'last_test': 0})
-        if _state is None or not isinstance(fresh, dict):
-            _state = fresh
-        else:
-            # 原地刷新：保持 _state 对象引用不变。若整个替换成新 dict，并发线程/闭包里
-            # 早先取到的 st 会变成过期副本，之后 st[k]=v + save_state() 会被静默写丢
-            # （2026-12-24 实测：pick_best 打印「已固定节点」但 pinned/last_test 未落盘）。
-            _state.clear()
-            _state.update(fresh)
-        _state_mtime = mt
-        # 空名脏 key 防御：早期版本曾把空名节点写进黑名单，读取时清掉
-        for bk in ('bad', 'bad_global'):
-            if isinstance(_state.get(bk), dict):
-                for k in [k for k in _state[bk] if not k]:
-                    _state[bk].pop(k, None)
-        # 过期坏节点自动释放（30 分钟），有改动则落盘并刷新 mtime
-        if _prune_bad(_state):
-            save_json(STATE_PATH, _state)
-            try:
-                _state_mtime = os.path.getmtime(STATE_PATH)
-            except Exception:
-                pass
-    return _state
+    with _STATE_LOCK:
+        # 多进程一致性：磁盘 state.json 被其他实例/命令行更新后（mtime 更新），内存缓存自动重载，避免界面一直显示旧固定节点/旧验证结果
+        try:
+            mt = os.path.getmtime(STATE_PATH)
+        except Exception:
+            mt = 0.0
+        if _state is None or mt > _state_mtime:
+            fresh = load_json(STATE_PATH, {'pinned': '', 'bad': {}, 'last_verify': {}, 'last_test': 0})
+            if _state is None or not isinstance(fresh, dict):
+                _state = fresh
+            else:
+                # 原地刷新：保持 _state 对象引用不变。若整个替换成新 dict，并发线程/闭包里
+                # 早先取到的 st 会变成过期副本，之后 st[k]=v + save_state() 会被静默写丢
+                # （2026-12-24 实测：pick_best 打印「已固定节点」但 pinned/last_test 未落盘）。
+                _state.clear()
+                _state.update(fresh)
+            _state_mtime = mt
+            # 空名脏 key 防御：早期版本曾把空名节点写进黑名单，读取时清掉
+            for bk in ('bad', 'bad_global'):
+                if isinstance(_state.get(bk), dict):
+                    for k in [k for k in _state[bk] if not k]:
+                        _state[bk].pop(k, None)
+            # 过期坏节点自动释放（30 分钟），有改动则落盘并刷新 mtime
+            if _prune_bad(_state):
+                save_json(STATE_PATH, _state)
+                try:
+                    _state_mtime = os.path.getmtime(STATE_PATH)
+                except Exception:
+                    pass
+        return _state
 
 
 def save_state():
     # 合并写回：先取磁盘最新值，再用内存覆盖已知键——避免本进程缓存的旧 state 把
     # 其他实例/命令行刚写盘的键（如 global_pinned、last_verify）整份覆盖回去。
     global _state_mtime
-    disk = load_json(STATE_PATH, {})
-    if isinstance(disk, dict):
-        disk.update(state())
-        save_json(STATE_PATH, disk)
-    else:
-        save_json(STATE_PATH, state())
-    try:
-        _state_mtime = os.path.getmtime(STATE_PATH)
-    except Exception:
-        pass
+    with _STATE_LOCK:
+        disk = load_json(STATE_PATH, {})
+        if isinstance(disk, dict):
+            disk.update(state())
+            save_json(STATE_PATH, disk)
+        else:
+            save_json(STATE_PATH, state())
+        try:
+            _state_mtime = os.path.getmtime(STATE_PATH)
+        except Exception:
+            pass
 
 
 _opener_direct = None
@@ -1155,23 +1264,26 @@ def ai_exit_probe(opener, timeout=8):
 def remember_ai_geo(res, st=None):
     """把 AI 组出口写进 state；这次没探到就保留上次结果，不覆盖成空。"""
     try:
-        st = st if st is not None else state()
         gi = res.get('_ai_geo_info') or {}
-        if isinstance(gi, dict) and gi.get('query'):
+        if not (isinstance(gi, dict) and gi.get('query')):
+            return
+        # 2026-12-22：手动切节点后的完整验证也走这里；同步当前 AI.now，
+        # 否则 ai_geo_time 很新时状态接口不会触发后台刷新，界面会长期显示旧节点名。
+        node = ''
+        try:
+            node = api('GET', '/proxies/%s' % q(GROUP), timeout=3).get('now', '')
+        except Exception:
+            node = ''
+        with _STATE_LOCK:
+            st = st if st is not None else state()
             st['ai_geo_info'] = merge_geo_info(st.get('ai_geo_info'), gi)
             st['ai_geo_time'] = int(time.time())
             info = st['ai_geo_info']
             st['ai_exit_geo'] = ai_geo_label(info) or res.get('_ai_geo', '')
-            # 2026-12-22：手动切节点后的完整验证也走这里；同步当前 AI.now，
-            # 否则 ai_geo_time 很新时状态接口不会触发后台刷新，界面会长期显示旧节点名。
-            try:
-                node = api('GET', '/proxies/%s' % q(GROUP), timeout=3).get('now', '')
-                if node:
-                    st['ai_geo_node'] = node
-            except Exception:
-                pass
-    except Exception:
-        pass
+            if node:
+                st['ai_geo_node'] = node
+    except Exception as e:
+        log_error('remember_ai_geo', e, '写入 AI 出口归属失败')
 
 
 _AI_GEO_THROTTLE = {'t': 0.0}
@@ -1194,33 +1306,35 @@ def refresh_ai_geo_bg(min_interval=20):
                 node = api('GET', '/proxies/%s' % q(GROUP), timeout=3).get('now', '')
             except Exception:
                 node = ''
-            st = state()
-            remember_ai_geo({'_ai_geo': summary, '_ai_geo_info': info}, st)
-            if node:
-                st['ai_geo_node'] = node
-            save_state()
+            with _STATE_LOCK:
+                st = state()
+                remember_ai_geo({'_ai_geo': summary, '_ai_geo_info': info}, st)
+                if node:
+                    st['ai_geo_node'] = node
+                save_state()
             status_invalidate()
-        except Exception:
-            pass
+        except Exception as e:
+            log_error('refresh_ai_geo_bg', e, '后台刷新 AI 出口失败')
     threading.Thread(target=run, daemon=True).start()
     return True
 
 def remember_geo(res, st=None):
     """把一次验证顺带拿到的出口归属写进 state；这次没探到就保留上次结果，不覆盖成空。"""
     try:
-        st = st if st is not None else state()
-        gi = res.get('_geo_info') or {}
-        if isinstance(gi, dict) and gi.get('query'):
-            st['geo_info'] = merge_geo_info(st.get('geo_info'), gi)
-            st['geo_time'] = int(time.time())
-        if st.get('geo_info'):
-            # 标注归属组：这条查的是「外网通用组」出口（ip-api.com 在 rules/ai-domains.txt 里是 @PROXY），
-            # 与 AI 组出口是两个不同 IP。以前只写「出口 SG」，主人看面板以为 AI 也在新加坡。
-            st['exit_geo'] = exit_geo_text(st['geo_info'], '外网组') or res.get('_geo')
-        elif res.get('_geo'):
-            st['exit_geo'] = res.get('_geo')
-    except Exception:
-        pass
+        with _STATE_LOCK:
+            st = st if st is not None else state()
+            gi = res.get('_geo_info') or {}
+            if isinstance(gi, dict) and gi.get('query'):
+                st['geo_info'] = merge_geo_info(st.get('geo_info'), gi)
+                st['geo_time'] = int(time.time())
+            if st.get('geo_info'):
+                # 标注归属组：这条查的是「外网通用组」出口（ip-api.com 在 rules/ai-domains.txt 里是 @PROXY），
+                # 与 AI 组出口是两个不同 IP。以前只写「出口 SG」，主人看面板以为 AI 也在新加坡。
+                st['exit_geo'] = exit_geo_text(st['geo_info'], '外网组') or res.get('_geo')
+            elif res.get('_geo'):
+                st['exit_geo'] = res.get('_geo')
+    except Exception as e:
+        log_error('remember_geo', e, '写入出口归属失败')
 
 
 CLAUDE_URL = 'https://claude.ai/'
@@ -1324,8 +1438,8 @@ def stats_record(**kw):
         for k in sorted(d.keys())[:-STATS_KEEP_DAYS]:
             d.pop(k, None)
         save_json(STATS_PATH, d)
-    except Exception:
-        pass
+    except Exception as e:
+        log_error('stats_record', e, '写入每日统计失败')
 
 
 def stats_alerts():
@@ -2036,12 +2150,8 @@ def launch_detached():
     env = {k: v for k, v in os.environ.items() if 'proxy' not in k.lower()}
     env['NO_PROXY'] = '127.0.0.1,localhost'
     cmd = [CORE, '-d', RUN, '-f', CORE_CFG]
-    # 日志轮转：超过 5MB 就滚到 mihomo.log.old，避免只增不减（实测 13MB+）
-    try:
-        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 5 * 1024 * 1024:
-            os.replace(LOG_PATH, LOG_PATH + '.old')
-    except Exception:
-        pass
+    # 日志轮转：按大小把 logs/ 下所有日志（含 mihomo.log）滚动保留最近若干份
+    rotate_logs_dir()
     logf = open(LOG_PATH, 'ab')
     DETACHED, NEW_GROUP, BREAKAWAY = 0x00000008, 0x00000200, 0x01000000
     for flags in (DETACHED | NEW_GROUP | BREAKAWAY, DETACHED | NEW_GROUP):
@@ -2063,7 +2173,9 @@ def launch_detached():
                          text=True, encoding='utf-8', errors='replace', timeout=30, creationflags=0x08000000)
     m = re.search(r'(\d+)\s*$', out.stdout.strip())
     if not m:
-        raise RuntimeError('内核启动失败（WMI）: %s %s' % (out.stdout.strip(), out.stderr.strip()))
+        msg = '内核启动失败（WMI）: %s %s' % (out.stdout.strip(), out.stderr.strip())
+        log_error('launch_detached', msg=msg)
+        raise RuntimeError(msg)
     return int(m.group(1))
 
 
@@ -2152,9 +2264,11 @@ def ensure_core(update=False):
             data, via = fetch_bytes(CORE_URL, timeout=45)
         except RuntimeError as e:
             print('[setup] 失败：', e)
+            log_error('ensure_core', e, '内核下载失败')
             return False
         if len(data) < 1_000_000:
             print('[setup] 下载内容异常小：%d 字节' % len(data))
+            log_error('ensure_core', msg='内核下载内容异常小：%d 字节' % len(data))
             return False
         with open(zpath, 'wb') as f:
             f.write(data)
@@ -2164,6 +2278,7 @@ def ensure_core(update=False):
         exe = [n for n in names if n.lower().endswith('.exe')]
         if not exe:
             print('[setup] 压缩包里没有 exe：', names)
+            log_error('ensure_core', msg='内核压缩包里没有 exe：%s' % names)
             return False
         if os.path.exists(CORE):
             bak = CORE + '.bak'
@@ -2204,6 +2319,7 @@ def ensure_geo():
         return True
     except Exception as e:
         print('[setup] geosite 补齐跳过：%s' % e)
+        log_error('ensure_geo', e, 'geosite 补齐失败（忽略）')
         return False
 
 
@@ -2509,8 +2625,9 @@ def _filter_sub_text(text, c):
 
 def _dead_pruned_names():
     """当前被自动清理剔除的节点名集合（TTL 内的）；过期条目已在 state() 的 _prune_bad 里释放。"""
-    dp = state().get('dead_pruned')
-    return set(dp.keys()) if isinstance(dp, dict) else set()
+    with _STATE_LOCK:
+        dp = state().get('dead_pruned')
+        return set(dp.keys()) if isinstance(dp, dict) else set()
 
 
 def _filter_conf_text_names(text, names):
@@ -2973,6 +3090,7 @@ def _sub_health_ok(s, count, skipped, elapsed):
     return h
 
 
+@log_errors
 def cmd_sub_update(only=None):
     c = cfg()
     os.makedirs(SUBS, exist_ok=True)
@@ -3010,6 +3128,7 @@ def cmd_sub_update(only=None):
                 data, via, hdrs = _fetch(s['url'], timeout=25, prefer_fresh=False)
         except Exception as e:
             print('  ✗ %-20s %s' % (s['name'], e))
+            log_error('cmd_sub_update', e, '订阅 %s 拉取失败' % s['name'])
             _sub_health_fail(s, str(e), time.time() - t0, auto_disable)
             save_json(CONFIG_PATH, c)
             continue
@@ -3020,6 +3139,7 @@ def cmd_sub_update(only=None):
             txt = data.decode('utf-8', 'replace')
             if _sub_yaml_check(txt) is False:
                 print('  ✗ %-20s 源内容 YAML 语法损坏，保留旧缓存不覆盖' % s['name'])
+                log_error('cmd_sub_update', msg='订阅 %s 源内容 YAML 语法损坏，保留旧缓存' % s['name'])
                 _sub_health_fail(s, '源内容 YAML 语法损坏', time.time() - t0, auto_disable)
                 save_json(CONFIG_PATH, c)
                 continue
@@ -3046,6 +3166,7 @@ def cmd_sub_update(only=None):
                 cnt = kept
             if cnt == 0:
                 print('  ✗ %-20s 返回 0 个节点，保留旧缓存不覆盖' % s['name'])
+                log_error('cmd_sub_update', msg='订阅 %s 返回 0 个节点，保留旧缓存' % s['name'])
                 _sub_health_fail(s, '返回 0 个节点', time.time() - t0, auto_disable)
                 save_json(CONFIG_PATH, c)
                 continue
@@ -3078,6 +3199,7 @@ def cmd_sub_update(only=None):
             cnt, kind = len(uniq), 'share-links'
             if cnt == 0:
                 print('  ✗ %-20s 返回 0 个节点，保留旧缓存不覆盖' % s['name'])
+                log_error('cmd_sub_update', msg='订阅 %s 返回 0 个节点，保留旧缓存' % s['name'])
                 _sub_health_fail(s, '返回 0 个节点', time.time() - t0, auto_disable)
                 save_json(CONFIG_PATH, c)
                 continue
@@ -3878,8 +4000,9 @@ def test_all_delays(workers=8, timeout=None, group=None):
     # 掉 15 个百分点以上才用 9 秒再扫一轮并合并（取较快值）。
     rate = len(got) / float(len(nodes))
     try:
-        pc = state()
-        prev_ok, prev_tot = int(pc.get('delay_ok') or 0), int(pc.get('delay_tot') or 0)
+        with _STATE_LOCK:
+            pc = state()
+            prev_ok, prev_tot = int(pc.get('delay_ok') or 0), int(pc.get('delay_tot') or 0)
     except Exception:
         prev_ok, prev_tot = 0, 0
     prev_rate = (prev_ok / float(prev_tot)) if prev_tot else 0.0
@@ -3916,12 +4039,13 @@ def test_all_delays(workers=8, timeout=None, group=None):
     nodes.sort(key=lambda x: (not x['alive'], x['delay'] or 99999))
     # 记下本轮成功率，作为下一轮「是否明显变差」的基准（只进 state，不进配置）
     try:
-        pc = state()
-        pc['delay_ok'] = len(got) if group_ok else sum(1 for n in nodes if n['alive'])
-        pc['delay_tot'] = len(nodes)
-        save_state()
-    except Exception:
-        pass
+        with _STATE_LOCK:
+            pc = state()
+            pc['delay_ok'] = len(got) if group_ok else sum(1 for n in nodes if n['alive'])
+            pc['delay_tot'] = len(nodes)
+            save_state()
+    except Exception as e:
+        log_error('test_all_delays', e, '记录测速成功率失败')
     # 每日统计（2026-12-25 加）：按来源 / 地区记存活数，供控制台与阈值告警使用
     try:
         by_src, by_reg = {}, {}
@@ -3942,36 +4066,38 @@ def test_all_delays(workers=8, timeout=None, group=None):
     # 记入 dead_pruned，下次生成配置时从订阅缓存里剔除，TTL 到了自动放回重测。
     if group_ok and group == GROUP_G_AUTO and cfg().get('auto_prune_dead', True):
         try:
-            st = state()
-            alive_set = set(got.keys())
-            streak = st.get('dead_streak') if isinstance(st.get('dead_streak'), dict) else {}
-            pr = st.get('dead_pruned') if isinstance(st.get('dead_pruned'), dict) else {}
-            names_all = set()
-            newly = []
-            for n in nodes:
-                nm = n.get('name') or ''
-                if not nm:
-                    continue
-                names_all.add(nm)
-                if nm in alive_set:
-                    streak.pop(nm, None)
-                else:
-                    cnt = int(streak.get(nm) or 0) + 1
-                    streak[nm] = cnt
-                    if cnt >= DEAD_PRUNE_ROUNDS and nm not in pr:
-                        pr[nm] = time.time()
-                        newly.append(nm)
-            for k in [k for k in streak if k not in names_all]:
-                streak.pop(k, None)
-            st['dead_streak'] = streak
-            st['dead_pruned'] = pr
-            if newly:
-                st['dead_prune_pending'] = True
-                print('[自动清理] 连续 %d 轮测速不通的 %d 个节点已记入剔除名单（%d 小时后放回重测）'
-                      % (DEAD_PRUNE_ROUNDS, len(newly), DEAD_PRUNE_TTL // 3600))
-            save_state()
+            with _STATE_LOCK:
+                st = state()
+                alive_set = set(got.keys())
+                streak = st.get('dead_streak') if isinstance(st.get('dead_streak'), dict) else {}
+                pr = st.get('dead_pruned') if isinstance(st.get('dead_pruned'), dict) else {}
+                names_all = set()
+                newly = []
+                for n in nodes:
+                    nm = n.get('name') or ''
+                    if not nm:
+                        continue
+                    names_all.add(nm)
+                    if nm in alive_set:
+                        streak.pop(nm, None)
+                    else:
+                        cnt = int(streak.get(nm) or 0) + 1
+                        streak[nm] = cnt
+                        if cnt >= DEAD_PRUNE_ROUNDS and nm not in pr:
+                            pr[nm] = time.time()
+                            newly.append(nm)
+                for k in [k for k in streak if k not in names_all]:
+                    streak.pop(k, None)
+                st['dead_streak'] = streak
+                st['dead_pruned'] = pr
+                if newly:
+                    st['dead_prune_pending'] = True
+                    print('[自动清理] 连续 %d 轮测速不通的 %d 个节点已记入剔除名单（%d 小时后放回重测）'
+                          % (DEAD_PRUNE_ROUNDS, len(newly), DEAD_PRUNE_TTL // 3600))
+                save_state()
         except Exception as e:
             print('[自动清理] 记录失败（忽略）：%s' % e)
+            log_error('test_all_delays', e, '自动清理记录失败')
     return nodes
 
 
@@ -4189,6 +4315,7 @@ def _verify_cached(group, name, fn):
     return ok, res
 
 
+@log_errors
 def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0, progress_hi=100):
     """延迟排序 → 真实端点验证（≥3/4 有回包）→ 对通过的前几个测吞吐 → 固定最快且可用的 → 全量复验。
     候选按地区偏好 + 历史存活连击排序（住宅出口仍优先），最多验 scan 个节点；
@@ -4199,7 +4326,9 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
     cidx_ai = core_indices('ai', checks_ai)
     nodes = test_all_delays()
     _streak_update(st, 'alive_streak', [n['name'] for n in nodes if n['alive'] and n['name']])
-    alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st['bad']]
+    with _STATE_LOCK:
+        bad_now = set((st.get('bad') or {}).keys())
+    alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in bad_now]
     # 2026-12-23 AI 出口地区硬锁（config.ai_region_lock，默认 US）：
     # 候选先按节点名筛到该地区；全池存活节点本来就少，这里不再受 top/scan 截断。
     # 免费节点名写 US、出口却是 FR/DE 的情况，靠下面逐节点的真实出口国家码复核兜住。
@@ -4211,27 +4340,30 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
                   % (ai_lock_label(lock), lock, len(in_region), len(alive) - len(in_region)))
         if not in_region:
             # 该地区的存活节点全在黑名单里：只清「该地区」的黑名单项，别把无关地区一起清掉
-            cleared = [k for k in list(st['bad']) if name_in_region(k, lock)]
-            if cleared:
-                if verbose:
-                    print('%s 的存活节点全在黑名单里（%d 项），清空该地区黑名单重试。' % (ai_lock_label(lock), len(cleared)))
-                for k in cleared:
-                    st['bad'].pop(k, None)
-                save_state()
-                alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st['bad']]
-                in_region = [n for n in alive if name_in_region(n['name'], lock)]
+            with _STATE_LOCK:
+                cleared = [k for k in list(st['bad']) if name_in_region(k, lock)]
+                if cleared:
+                    if verbose:
+                        print('%s 的存活节点全在黑名单里（%d 项），清空该地区黑名单重试。' % (ai_lock_label(lock), len(cleared)))
+                    for k in cleared:
+                        st['bad'].pop(k, None)
+                    save_state()
+                    alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st['bad']]
+                    in_region = [n for n in alive if name_in_region(n['name'], lock)]
         if not in_region:
             if verbose:
                 print('订阅里没有存活的 %s 节点；AI 组留在 %s（内核层已按地区过滤，不会漂到别的国家）。'
                       % (ai_lock_label(lock), GROUP_AUTO))
+            log_error('pick_best', msg='订阅里没有存活的 %s 节点，跳过 AI 组优选' % ai_lock_label(lock))
             return None
         alive = in_region
     if not alive and any(n['alive'] for n in nodes):
         if verbose:
             print('全部存活节点都在黑名单里，清空黑名单重试。')
-        st['bad'] = {}
-        save_state()
-        alive = [n for n in nodes if n['alive'] and n['name']]
+        with _STATE_LOCK:
+            st['bad'] = {}
+            save_state()
+            alive = [n for n in nodes if n['alive'] and n['name']]
     ready, gated = _streak_admit(st, 'alive_streak', alive)
     if gated and verbose:
         print('进池门槛：连续 %d 轮存活的 %d 个节点进验证池，其余 %d 个观察中（连续存活不足 %d 轮）。'
@@ -4241,7 +4373,8 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
     if verbose:
         print('节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
     prefer = global_region_prefer()
-    streak = st.get('alive_streak') if isinstance(st.get('alive_streak'), dict) else {}
+    with _STATE_LOCK:
+        streak = dict(st.get('alive_streak') or {}) if isinstance(st.get('alive_streak'), dict) else {}
     cand = sorted(alive, key=lambda n: (
         (not node_is_residential(n['name'])) if lock else False,
         _region_rank(n['name'], prefer) if prefer else 0,
@@ -4256,6 +4389,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
     if not cand:
         if verbose:
             print('没有存活节点。')
+        log_error('pick_best', msg='没有存活节点，无法优选 AI 组')
         return None
     _pick_progress('验端点', 20, 'AI 组', progress_lo, progress_hi)
     lanes = verify_lanes() or [None]
@@ -4362,7 +4496,8 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
                 n['exit_cc'] = exit_cc or exit_loc
                 n['res_exit'] = exit_res
                 passed.append(n)
-                st['bad'].pop(n['name'], None)
+                with _STATE_LOCK:
+                    st['bad'].pop(n['name'], None)
                 if len(passed) >= want:
                     stop = True
                     break
@@ -4370,17 +4505,20 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
                 # 出口地区不符也进黑名单：这类节点名字写着 US、真实出口却是 SG/DE/ID/NL，
                 # 延迟往往最低（实测 411 只有 73ms，排在候选第一位），不封就每轮优选都要先把它验一遍再否决。
                 # 2026-12-25 实测 7 个候选里 3 个是这种。BAD_TTL(30 分钟) 到期自动释放，不会永久封杀。
-                st['bad'][n['name']] = int(time.time())
-                save_state()
+                with _STATE_LOCK:
+                    st['bad'][n['name']] = int(time.time())
+                    save_state()
         _pick_progress('验端点', 20 + 60.0 * min(verified, limit) / limit, 'AI 组', progress_lo, progress_hi)
     stats_record(ai_core_pass=len(passed), ai_verified=verified)
     if not passed:
         # 退回自动选择
         select_node(GROUP_AUTO)
-        st['pinned'] = ''
-        st['backup'] = []
-        st['claude_region'] = ''
-        save_state()
+        with _STATE_LOCK:
+            st['pinned'] = ''
+            st['backup'] = []
+            st['claude_region'] = ''
+            save_state()
+        log_error('pick_best', msg='验证了 %d 个节点都过不了 AI 端点验证，已切回 %s' % (verified, GROUP_AUTO))
         if verbose:
             print('验证了 %d 个节点都过不了 AI 端点验证（不可达或出口地区被拒），已切回 %s。' % (verified, GROUP_AUTO))
         return None
@@ -4419,13 +4557,14 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0
     # 最终节点全量复验（6 个端点），结果进 status / 控制台
     _pick_progress('全量复验', 94, 'AI 组', progress_lo, progress_hi)
     full = verify_via_proxy(None, timeout=10)
-    st['last_verify'] = verify_public(full)
-    st['claude_region'] = full.get('_claude', '')
-    remember_geo(full, st)
-    remember_ai_geo(full, st)
-    st['pinned'] = chosen['name']
-    st['backup'] = [n['name'] for n in passed[1:4]]   # passed 已按住宅优先重排，备用节点同样住宅优先
-    save_state()
+    with _STATE_LOCK:
+        st['last_verify'] = verify_public(full)
+        st['claude_region'] = full.get('_claude', '')
+        remember_geo(full, st)
+        remember_ai_geo(full, st)
+        st['pinned'] = chosen['name']
+        st['backup'] = [n['name'] for n in passed[1:4]]   # passed 已按住宅优先重排，备用节点同样住宅优先
+        save_state()
     _pick_progress('全量复验', 100, 'AI 组', progress_lo, progress_hi)
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:4] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
@@ -4460,6 +4599,7 @@ def sens_ok(code):
     return 200 <= c < 400
 
 
+@log_errors
 def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo=0, progress_hi=100):
     """外网组优选：不挑地区（香港节点也能看 YouTube / Google 搜索），四项通用站 ≥3 有回包即可，对通过的前 3 个测吞吐选最快。"""
     st = state()
@@ -4468,13 +4608,16 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo
     cidx_g = core_indices('global', checks_g)
     nodes = test_all_delays(group=GROUP_G_AUTO)
     _streak_update(st, 'alive_streak_global', [n['name'] for n in nodes if n['alive'] and n['name']])
-    alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in st.get('bad_global', {})]
+    with _STATE_LOCK:
+        bad_g_now = set((st.get('bad_global') or {}).keys())
+    alive = [n for n in nodes if n['alive'] and n['name'] and n['name'] not in bad_g_now]
     if not alive and any(n['alive'] for n in nodes):
         if verbose:
             print('外网组全部存活节点都在黑名单里，清空黑名单重试。')
-        st['bad_global'] = {}
-        save_state()
-        alive = [n for n in nodes if n['alive'] and n['name']]
+        with _STATE_LOCK:
+            st['bad_global'] = {}
+            save_state()
+            alive = [n for n in nodes if n['alive'] and n['name']]
     ready, gated = _streak_admit(st, 'alive_streak_global', alive)
     if gated and verbose:
         print('外网组进池门槛：连续 %d 轮存活的 %d 个节点进验证池，其余 %d 个观察中（连续存活不足 %d 轮）。'
@@ -4487,7 +4630,8 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo
     # 偏好地区的存活节点按偏好顺序排前优先验证，其余地区排后兜底；只改顺序，不否决。
     # 同一地区内按历史存活连击（alive_streak_global）→ 延迟排序，最多验前 scan 个（≤30）。
     prefer = global_region_prefer()
-    streak_g = st.get('alive_streak_global') if isinstance(st.get('alive_streak_global'), dict) else {}
+    with _STATE_LOCK:
+        streak_g = dict(st.get('alive_streak_global') or {}) if isinstance(st.get('alive_streak_global'), dict) else {}
     if alive:
         alive = sorted(alive, key=lambda n: (
             _region_rank(n['name'], prefer) if prefer else 0,
@@ -4500,6 +4644,7 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo
     if not cand:
         if verbose:
             print('没有存活节点。')
+        log_error('pick_global', msg='没有存活节点，无法优选外网组')
         return None
     _pick_progress('验端点', 20, '外网组', progress_lo, progress_hi)
     lanes = verify_lanes() or [None]
@@ -4556,21 +4701,26 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo
             if ok:
                 n['verify'] = {k: list(v) for k, v in res.items()}
                 passed.append(n)
-                st.setdefault('bad_global', {}).pop(n['name'], None)
+                with _STATE_LOCK:
+                    st.setdefault('bad_global', {}).pop(n['name'], None)
+                    save_state()
                 if len(passed) >= want:
                     stop = True
                     break
             else:
-                st.setdefault('bad_global', {})[n['name']] = int(time.time())
-            save_state()
+                with _STATE_LOCK:
+                    st.setdefault('bad_global', {})[n['name']] = int(time.time())
+                    save_state()
         _pick_progress('验端点', 20 + 60.0 * min(verified, limit) / limit, '外网组', progress_lo, progress_hi)
     stats_record(global_sens_pass=sum(1 for n in passed if n.get('sens', 0) >= max(1, len(sens_idx) - 1)),
                  global_sens_total=len(passed), global_verified=verified)
     if not passed:
         select_node(GROUP_G_AUTO, GROUP_G)
-        st['global_pinned'] = ''
-        st['global_backup'] = []
-        save_state()
+        with _STATE_LOCK:
+            st['global_pinned'] = ''
+            st['global_backup'] = []
+            save_state()
+        log_error('pick_global', msg='验证了 %d 个节点都打不开外网通用站，%s 组已切回 %s' % (verified, GROUP_G, GROUP_G_AUTO))
         if verbose:
             print('验证了 %d 个节点都打不开外网通用站，%s 组已切回 %s。' % (verified, GROUP_G, GROUP_G_AUTO))
         return None
@@ -4606,12 +4756,13 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo
                                    -x.get('sens', 0), -x.get('kbps', 0), x['delay']))
         chosen = passed[0]
     select_node(chosen['name'], GROUP_G)
-    st['global_pinned'] = chosen['name']
-    st['global_backup'] = [n['name'] for n in passed[1:3]]
-    # 2026-12-25：把入选节点的验证结果写进 global_verify，首页/测试页的敏感站计数才跟优选一致
-    if chosen.get('verify'):
-        st['global_verify'] = verify_public(chosen['verify'])
-    save_state()
+    with _STATE_LOCK:
+        st['global_pinned'] = chosen['name']
+        st['global_backup'] = [n['name'] for n in passed[1:3]]
+        # 2026-12-25：把入选节点的验证结果写进 global_verify，首页/测试页的敏感站计数才跟优选一致
+        if chosen.get('verify'):
+            st['global_verify'] = verify_public(chosen['verify'])
+        save_state()
     _pick_progress('全量复验', 100, '外网组', progress_lo, progress_hi)
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:3] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
@@ -4638,13 +4789,15 @@ def restore_pin(repair=True):
     让调用方的 pick 环节重新优选一个（repair=False 时只退回、不指望后面重选）。
     2026-12-24 加：此前无条件选回旧名且忽略 select_node 的返回值，订阅刷新后
     固定节点被剔除即长期断链，界面还一直显示旧节点名。"""
-    st = state()
+    with _STATE_LOCK:
+        st = state()
+        cur = {k: (st.get(k) or '') for k in ('pinned', 'global_pinned')}
     got = ''
     touched = False
     for key, group, group_auto, label in (
             ('pinned', GROUP, GROUP_AUTO, 'AI 组'),
             ('global_pinned', GROUP_G, GROUP_G_AUTO, '外网组')):
-        name = st.get(key) or ''
+        name = cur.get(key) or ''
         if not name:
             continue
         r = select_node(name, group)          # 先让内核实际选一次：all_nodes 缓存可能比内核旧
@@ -4657,19 +4810,21 @@ def restore_pin(repair=True):
         print('[固定节点] %s 固定节点 %r 已不在订阅里或不可用，退回 %s%s' % (
             label, name, group_auto, '（待重选）' if repair else ''))
         select_node(group_auto, group)
-        st[key] = ''
+        with _STATE_LOCK:
+            st[key] = ''
+            save_state()
         touched = True
-    if touched:
-        save_state()
     return got
 
 
 # ---------------------------------------------------------------- 命令
 
+@log_errors
 def cmd_start(pick=True):
     c = cfg()
     if not os.path.exists(CORE):
         print('内核不存在，先运行 setup')
+        log_error('cmd_start', msg='内核不存在，无法启动：%s' % CORE)
         return False
     if is_running():
         print('内核已在运行（pid %d）' % read_pid())
@@ -4678,13 +4833,16 @@ def cmd_start(pick=True):
             print('没有订阅缓存，先拉一次订阅...')
             if not cmd_sub_update():
                 print('订阅拉取失败：检查网络，或 sub add <url> 手动添加')
+                log_error('cmd_start', msg='没有订阅缓存且订阅拉取失败，无法启动')
                 return False
         if not ensure_core():
             print('内核缺失且下载失败：检查网络后重试，或手动运行 setup')
+            log_error('cmd_start', msg='内核缺失且下载失败')
             return False
         ensure_geo()
         conf = build_core_config()
         if not validate_config():
+            log_error('cmd_start', msg='配置校验失败，无法启动')
             return False
         print('配置已生成：%d 条规则，%d 个订阅源，代理端口 %d' % (len(conf['rules']), len(conf['proxy-providers']), c['port']))
         pid = launch_detached()
@@ -4694,23 +4852,27 @@ def cmd_start(pick=True):
         if not wait_ready(45):
             print('内核没有在 45s 内就绪，看日志：', LOG_PATH)
             print(tail_log(20))
+            log_error('cmd_start', msg='内核 45s 内未就绪（pid=%s）' % pid)
             return False
         print('内核已启动（pid %d）' % pid)
         time.sleep(1.0)
     # 2026-12-24：内核已在运行时也要核对固定节点是否还在订阅里（订阅可能刚刷新过）
     restore_pin()
     if pick:
-        if not state().get('pinned'):
+        with _STATE_LOCK:
+            has_ai_pin = bool(state().get('pinned'))
+            has_g_pin = bool(state().get('global_pinned'))
+        if not has_ai_pin:
             pick_best()
-        if not state().get('global_pinned'):
+        if not has_g_pin:
             pick_global()
     cmd_status()
     return True
 
 
-def tail_log(n=30):
+def tail_log(n=30, path=None):
     try:
-        with open(LOG_PATH, 'rb') as f:
+        with open(path or LOG_PATH, 'rb') as f:
             f.seek(0, 2)
             size = f.tell()
             f.seek(max(0, size - 60000))
@@ -4754,14 +4916,17 @@ def cmd_status():
 
 
 def cmd_stop():
-    st = state()
-    if st.get('sysproxy') == 'on':
+    with _STATE_LOCK:
+        st = state()
+        sysproxy_on = st.get('sysproxy') == 'on'
+    if sysproxy_on:
         en, sv, _, _ = sysproxy_info()
         if en and sv == '127.0.0.1:%d' % cfg()['port']:
             cmd_sysproxy('off')
             print('  （全局接管已随之关闭，否则浏览器会断网）')
-        st['sysproxy'] = 'off'
-        save_state()
+        with _STATE_LOCK:
+            st['sysproxy'] = 'off'
+            save_state()
     if is_running():
         stop_core()
         print('内核已停止。')
@@ -4776,6 +4941,7 @@ def cmd_restart():
     return cmd_start()
 
 
+@log_errors
 def cmd_reload(pick=True):
     """重新生成配置并让运行中的内核热重载（PUT /configs?force=true）；保留当前固定节点。
     2026-12-24：固定节点被订阅刷新删掉时，restore_pin 会清掉固定记录；pick=True 时随后
@@ -4783,6 +4949,7 @@ def cmd_reload(pick=True):
     不再停在 AUTO 等主人手动选。调用方都在后台 job / CLI 里，重选耗时不影响界面请求。"""
     conf = build_core_config()
     if not validate_config():
+        log_error('cmd_reload', msg='配置校验失败，未热重载')
         return False
     if not is_running():
         print('配置已生成：%d 条规则（内核未运行，start 时生效）' % len(conf['rules']))
@@ -4790,15 +4957,18 @@ def cmd_reload(pick=True):
     rr = api('PUT', '/configs?force=true', {'path': CORE_CFG}, timeout=30)
     if isinstance(rr, dict) and rr.get('error'):
         print('热重载失败：', rr)
+        log_error('cmd_reload', msg='内核热重载失败：%s' % rr)
         return False
     time.sleep(0.5)
     n = len((api('GET', '/rules') or {}).get('rules', []))
     restore_pin()
     if pick:
-        st = state()
-        if not st.get('pinned'):
+        with _STATE_LOCK:
+            has_ai_pin = bool(state().get('pinned'))
+            has_g_pin = bool(state().get('global_pinned'))
+        if not has_ai_pin:
             pick_best()
-        if not state().get('global_pinned'):
+        if not has_g_pin:
             pick_global()
     print('热重载完成：%d 条规则（内核已载入 %d 条），%d 个订阅源，当前节点 %s / 外网组 %s' % (
         len(conf['rules']), n, len(conf['proxy-providers']), current_selection()[0], current_selection(GROUP_G)[0]))
@@ -4819,14 +4989,18 @@ def cmd_test(top=6, do_global=True):
             pick_global(progress_lo=65, progress_hi=100)
             # 自动清理：这轮全量测速新剔除的失效节点，热重载一次让内核不再加载它们（不重选，保留固定节点）
             try:
-                st = state()
-                if st.get('dead_prune_pending'):
-                    st['dead_prune_pending'] = False
-                    save_state()
+                with _STATE_LOCK:
+                    st = state()
+                    pending = bool(st.get('dead_prune_pending'))
+                    if pending:
+                        st['dead_prune_pending'] = False
+                        save_state()
+                if pending:
                     print('[自动清理] 热重载配置，剔除失效节点…')
                     cmd_reload(pick=False)
             except Exception as e:
                 print('[自动清理] 热重载失败（忽略）：%s' % e)
+                log_error('cmd_test', e, '自动清理热重载失败')
         print('用时 %.0fs' % (time.time() - t0))
         return chosen is not None
     finally:
@@ -4860,23 +5034,27 @@ def cmd_select(name, group=None):
         print('切换失败：', r)
         return False
     close_all_connections()
-    st = state()
     if group == GROUP_G:
         tv_g = verify_targets('global')
-        st['global_pinned'] = name
-        save_state()
+        with _STATE_LOCK:
+            st = state()
+            st['global_pinned'] = name
+            save_state()
         res = verify_via_proxy(core_indices('global', tv_g), timeout=12, checks=tv_g, group='global')
         print('外网组已固定：%s   %s' % (name, '  '.join('%s=%s' % (tv_g[i][0].split(' ')[0], res.get(tv_g[i][0], (0, 0))[0]) for i in core_indices('global', tv_g))))
         return True
     tv_a = verify_targets('ai')
-    st['pinned'] = name
-    save_state()
+    with _STATE_LOCK:
+        st = state()
+        st['pinned'] = name
+        save_state()
     res = verify_via_proxy(core_indices('ai', tv_a), timeout=12, checks=tv_a)
     print('已固定：' + '%s   %s' % (name, '  '.join('%s=%s' % (tv_a[i][0].split(' ')[0], res.get(tv_a[i][0], (0, 0))[0]) for i in core_indices('ai', tv_a))))
     print('出口地区：%s' % (res.get('_geo') or ''))
-    _st_ai = state()
-    remember_ai_geo(res, _st_ai)
-    save_state()
+    with _STATE_LOCK:
+        _st_ai = state()
+        remember_ai_geo(res, _st_ai)
+        save_state()
     if '_claude' in res:
         print('Claude 网页可用性：%s %s' % (CLAUDE_TEXT.get(res.get('_claude', ''), res.get('_claude')), res.get('_claude_note') or ''))
     return True
@@ -5079,7 +5257,9 @@ def cmd_sysproxy(action='status'):
     en, sv, owner, ov = sysproxy_info()
     if action == 'status':
         print('系统代理：%s  → %s %s' % ('开' if en else '关', sv or '(空)', ('  进程：%s' % owner) if owner else ''))
-        print('本工具记录：sysproxy=%s' % (state().get('sysproxy') or 'off'))
+        with _STATE_LOCK:
+            recorded = state().get('sysproxy') or 'off'
+        print('本工具记录：sysproxy=%s' % recorded)
         return True
     if action == 'on':
         if not is_running():
@@ -5091,10 +5271,11 @@ def cmd_sysproxy(action='status'):
             winreg.SetValueEx(k, 'ProxyOverride', 0, winreg.REG_SZ, BYPASS)
             winreg.SetValueEx(k, 'ProxyEnable', 0, winreg.REG_DWORD, 1)
         _inet_refresh()
-        st = state()
-        st['sysproxy'] = 'on'
-        st['sysproxy_prev'] = sv if (en and not sv.startswith('127.0.0.1:%d' % cfg()['port'])) else ''
-        save_state()
+        with _STATE_LOCK:
+            st = state()
+            st['sysproxy'] = 'on'
+            st['sysproxy_prev'] = sv if (en and not sv.startswith('127.0.0.1:%d' % cfg()['port'])) else ''
+            save_state()
         print('系统代理已指向 %s（全局接管：浏览器 / 桌面应用都经核心；国内站点按规则仍 DIRECT）。' % px)
         print('之前是：%s %s' % ('开 → ' + sv if en else '关', ('（' + owner + '）') if owner else ''))
         print('关闭：python aiproxy.py sysproxy off')
@@ -5103,9 +5284,10 @@ def cmd_sysproxy(action='status'):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY, 0, winreg.KEY_SET_VALUE) as k:
             winreg.SetValueEx(k, 'ProxyEnable', 0, winreg.REG_DWORD, 0)
         _inet_refresh()
-        st = state()
-        st['sysproxy'] = 'off'
-        save_state()
+        with _STATE_LOCK:
+            st = state()
+            st['sysproxy'] = 'off'
+            save_state()
         print('系统代理已关闭（ProxyEnable=0）。')
         return True
     print('用法：sysproxy on | off | status')
@@ -5266,6 +5448,7 @@ def run_job(op, fn):
         except Exception as e:
             j['ok'] = False
             j['err'] = str(e)
+            log_error('run_job:' + str(op), e, '后台作业异常')
         finally:
             j['done'] = True
             j['t1'] = time.time()
@@ -5275,12 +5458,13 @@ def run_job(op, fn):
             # testing 会残留 True，面板一直显示「测速中」、再点测速被挡。这里兜底清一次，
             # 保证作业结束必清，不受 _test 内部写盘成败影响。
             try:
-                _st = state()
-                if _st.get('testing'):
-                    _st['testing'] = False
-                    save_state()
-            except Exception:
-                pass
+                with _STATE_LOCK:
+                    _st = state()
+                    if _st.get('testing'):
+                        _st['testing'] = False
+                        save_state()
+            except Exception as e:
+                log_error('run_job:' + str(op), e, '清理 testing 标记失败')
     threading.Thread(target=run, daemon=True).start()
     return jid
 
@@ -5396,7 +5580,8 @@ def status_payload(fresh=False):
     if not fresh and _STATUS_CACHE['v'] is not None and time.time() - _STATUS_CACHE['t'] < STATUS_TTL:
         return _STATUS_CACHE['v']
     c = cfg()
-    st = state()
+    with _STATE_LOCK:
+        st = copy.deepcopy(state())
     v = api('GET', '/version', timeout=3)
     running = 'version' in v and pid_alive(read_pid())
     now, nodes, mode = '', [], 'rule'
@@ -5654,6 +5839,13 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
             print(message)
         except Exception:
             pass  # 控制台编码异常不能中断回滚流程
+
+    def _log_err(exc, message):
+        # 安全回归测试会用 AST 单独抽出本函数执行（命名空间无 log_error），此处缺失时静默跳过
+        try:
+            log_error('_rollback_update', exc, message)
+        except Exception:
+            pass
     ok = True
     for f in UPDATE_FILES:
         src = os.path.join(bk, f)
@@ -5667,6 +5859,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
         except Exception as e:
             ok = False
             _log('回滚恢复失败 %s：%s' % (f, e))
+            _log_err(e, '回滚恢复失败 %s' % f)
     for d in UPDATE_DIRS:
         src = os.path.join(bk, d)
         dst = os.path.join(ROOT, d)
@@ -5678,6 +5871,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
             except Exception as e:
                 ok = False
                 _log('回滚恢复目录失败 %s：%s' % (d, e))
+                _log_err(e, '回滚恢复目录失败 %s' % d)
     for p in (added_files or []):
         try:
             if os.path.exists(p):
@@ -5685,6 +5879,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
         except Exception as e:
             ok = False
             _log('回滚删除新增文件失败 %s：%s' % (p, e))
+            _log_err(e, '回滚删除新增文件失败 %s' % p)
     for p in sorted(added_dirs or [], key=len, reverse=True):
         try:
             if os.path.isdir(p):
@@ -5692,11 +5887,13 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
         except Exception as e:
             ok = False
             _log('回滚删除新增目录失败 %s：%s' % (p, e))
+            _log_err(e, '回滚删除新增目录失败 %s' % p)
     if not ok:
         _log('警告：自动回滚未能完整恢复，请保留备份目录并检查文件权限。')
     return ok
 
 
+@log_errors
 def cmd_update(apply=False):
     rel = latest_release(force=True)
     for _ in range(120):   # 等后台拉取结束（最多 60s）
@@ -5706,6 +5903,7 @@ def cmd_update(apply=False):
     rel = latest_release()
     if rel.get('err') or not rel.get('data'):
         print('取不到发布信息：%s' % (rel.get('err') or '空响应'))
+        log_error('cmd_update', msg='取不到发布信息：%s' % (rel.get('err') or '空响应'))
         return False
     j = rel['data']
     new = str(j.get('version', ''))
@@ -5724,16 +5922,19 @@ def cmd_update(apply=False):
     url = j.get('url') or (REPO_PROG + j.get('asset', ''))
     if not url:
         print('latest.json 没有 url / asset 字段')
+        log_error('cmd_update', msg='latest.json 没有 url / asset 字段，放弃更新')
         return False
     print('下载 %s' % url)
     data, via, _ = _fetch(url, timeout=300)
     sha = str(j.get('sha256', '')).strip().lower()
     if not re.fullmatch(r'[0-9a-f]{64}', sha):
         print('latest.json 缺少有效的 sha256 字段，拒绝更新')
+        log_error('cmd_update', msg='latest.json 缺少有效的 sha256 字段，拒绝更新')
         return False
     got = hashlib.sha256(data).hexdigest().lower()
     if got != sha:
         print('sha256 不符，放弃更新（期望 %s，实际 %s）' % (sha[:12], got[:12]))
+        log_error('cmd_update', msg='更新包 sha256 不符（期望 %s，实际 %s）' % (sha[:12], got[:12]))
         return False
     print('已下载 %.0f KB（%s）' % (len(data) / 1024, via))
     tmp = os.path.join(RUN, 'update')
@@ -5745,6 +5946,7 @@ def cmd_update(apply=False):
     except Exception as e:
         shutil.rmtree(tmp, ignore_errors=True)
         print('更新包解压失败，已拒绝应用：%s' % e)
+        log_error('cmd_update', e, '更新包解压失败，已拒绝应用')
         return False
     # 压缩包可能带一层目录
     cand = tmp
@@ -5755,6 +5957,7 @@ def cmd_update(apply=False):
                 break
     if not os.path.exists(os.path.join(cand, 'aiproxy.py')):
         print('压缩包里没有 aiproxy.py，放弃更新')
+        log_error('cmd_update', msg='压缩包里没有 aiproxy.py，放弃更新')
         return False
     # 清单与包内版本对账：防止 latest.json 指向了旧包或错包
     try:
@@ -5765,6 +5968,7 @@ def cmd_update(apply=False):
         pkg_ver = ''
     if pkg_ver.lstrip('vV') != new.lstrip('vV'):
         print('压缩包内 aiproxy.py 版本 %s 与清单版本 %s 不一致，放弃更新' % (pkg_ver or '未知', new))
+        log_error('cmd_update', msg='压缩包内 aiproxy.py 版本 %s 与清单版本 %s 不一致' % (pkg_ver or '未知', new))
         return False
     # 备份旧版
     bk = os.path.join(BACKUP_DIR, 'aiproxy-%s-%s' % (VERSION, time.strftime('%Y%m%d-%H%M%S')))
@@ -5803,14 +6007,17 @@ def cmd_update(apply=False):
                 _merge_tree(srcd, dstd)
     except Exception as e:
         print('复制新版文件失败，已回滚：%s' % e)
+        log_error('cmd_update', e, '复制新版文件失败，已触发回滚')
         if not _rollback_update(bk, added_files, added_dirs):
             print('严重警告：自动回滚不完整，备份目录：%s' % bk)
+            log_error('cmd_update', msg='自动回滚不完整，备份目录：%s' % bk)
         return False
     # 语法自检：新版编译不过就把旧版放回去
     out = subprocess.run([sys.executable, '-m', 'py_compile', os.path.join(ROOT, 'aiproxy.py')],
                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     if out.returncode != 0:
         print('新版编译失败，已回滚：%s' % (out.stderr or '')[-400:])
+        log_error('cmd_update', msg='新版编译失败，已回滚：%s' % (out.stderr or '')[-400:])
         _rollback_update(bk, added_files, added_dirs)
         return False
     shutil.rmtree(tmp, ignore_errors=True)
@@ -5827,6 +6034,7 @@ def cmd_update(apply=False):
             print('订阅刷新失败（不影响程序更新，可稍后手动刷新）')
     except Exception as _e:
         print('订阅刷新异常（已忽略）：%s' % _e)
+        log_error('cmd_update', _e, '更新后刷新订阅异常')
     return True
 
 
@@ -5978,6 +6186,7 @@ def cmd_release(push=True):
         return ok
     except Exception as e:
         print('发版失败：%s' % e)
+        log_error('cmd_release', e, '发版失败')
         return False
 
 
@@ -6002,6 +6211,7 @@ class _QuietServer(http.server.ThreadingHTTPServer):
         et = _s.exc_info()[0]
         if et in (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             return  # 客户端断开是常态，不是故障
+        log_error('http_server', _s.exc_info()[1], 'HTTP 请求处理异常')
         super().handle_error(request, client_address)
 
 
@@ -6117,8 +6327,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         continue
                     self.wfile.write(b'data: ' + line + b'\n\n')
                     self.wfile.flush()
-        except Exception:
-            pass
+        except Exception as e:
+            log_error('_sse_relay', e, 'SSE 转发异常：%s' % core_path)
         finally:
             self.close_connection = True
 
@@ -6133,7 +6343,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             try:
                 with open(fp, 'rb') as f:
                     body = f.read()
-            except Exception:
+            except Exception as e:
+                log_error('console_static', e, '读取静态文件失败：%s' % fn)
                 self._text('缺少 %s' % fn, code=500)
                 return
             # 静态资源走 ETag：app.js/app.css 每次开窗都拉一遍，没改就回 304
@@ -6204,13 +6415,20 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self._json({'error': 'not running'}, 503)
         elif p == '/api/log':
-            self._json({'log': tail_log(int((qs.get('n') or ['80'])[0]) if (qs.get('n') or ['80'])[0].isdigit() else 80)})
+            src = (qs.get('source') or ['core'])[0]
+            n_raw = (qs.get('n') or ['80'])[0]
+            n = int(n_raw) if n_raw.isdigit() else 80
+            if src == 'error':
+                self._json({'log': tail_log(n, ERROR_LOG_PATH), 'source': 'error'})
+            else:
+                self._json({'log': tail_log(n), 'source': 'core'})
         elif p == '/api/rules-file':
             rp = RULES_GOOGLE_PATH if (qs.get('file') or [''])[0] == 'google' else RULES_PATH
             try:
                 with open(rp, 'r', encoding='utf-8') as f:
                     self._text(f.read())
             except Exception as e:
+                log_error('api_rules_file', e, '读取规则文件失败：%s' % rp)
                 self._text(str(e), code=500)
         elif p == '/api/job':
             jid = (qs.get('id') or [''])[0]
@@ -6235,15 +6453,16 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         tv = [t for t in tv if t[0] == one] or tv
                     res = verify_via_proxy(None, timeout=12, checks=tv, group='global')
                     new = verify_public(res)
-                    st = state()
-                    if one:      # 单测重测只更新这一项，别把其它目标的结果冲掉
-                        merged = dict(st.get('global_verify') or {}) if isinstance(st.get('global_verify'), dict) else {}
-                        merged.update(new)
-                        st['global_verify'] = merged
-                    else:
-                        st['global_verify'] = new
-                    st['watch_global_ok'] = int(time.time())
-                    save_state()
+                    with _STATE_LOCK:
+                        st = state()
+                        if one:      # 单测重测只更新这一项，别把其它目标的结果冲掉
+                            merged = dict(st.get('global_verify') or {}) if isinstance(st.get('global_verify'), dict) else {}
+                            merged.update(new)
+                            st['global_verify'] = merged
+                        else:
+                            st['global_verify'] = new
+                        st['watch_global_ok'] = int(time.time())
+                        save_state()
                     self._json({'results': {k: list(v) for k, v in res.items() if not k.startswith('_')}, 'scope': 'global', 'ok': node_ok_for_global(res, tv)})
                 else:
                     tv = verify_targets('ai')
@@ -6252,20 +6471,24 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         tv = [t for t in tv if t[0] == one] or tv
                     res = verify_via_proxy(None, timeout=12, checks=tv)
                     new = verify_public(res)
-                    st = state()
-                    if one:      # 单测重测只更新这一项，别把其它目标的结果冲掉
-                        merged = dict(st.get('last_verify') or {}) if isinstance(st.get('last_verify'), dict) else {}
-                        merged.update(new)
-                        st['last_verify'] = merged
-                    else:
-                        st['last_verify'] = new
-                    st['last_test'] = int(time.time())
-                    st['claude_region'] = res.get('_claude', '')
-                    remember_geo(res, st)
-                    remember_ai_geo(res, st)
-                    save_state()
-                    self._json({'results': st['last_verify'], 'geo': st['exit_geo'],
-                                'claude': st.get('claude_region', ''), 'claude_note': res.get('_claude_note', '')})
+                    with _STATE_LOCK:
+                        st = state()
+                        if one:      # 单测重测只更新这一项，别把其它目标的结果冲掉
+                            merged = dict(st.get('last_verify') or {}) if isinstance(st.get('last_verify'), dict) else {}
+                            merged.update(new)
+                            st['last_verify'] = merged
+                        else:
+                            st['last_verify'] = new
+                        st['last_test'] = int(time.time())
+                        st['claude_region'] = res.get('_claude', '')
+                        remember_geo(res, st)
+                        remember_ai_geo(res, st)
+                        save_state()
+                        out_res = st['last_verify']
+                        out_geo = st['exit_geo']
+                        out_claude = st.get('claude_region', '')
+                    self._json({'results': out_res, 'geo': out_geo,
+                                'claude': out_claude, 'claude_note': res.get('_claude_note', '')})
         elif p == '/api/geo':
             if not is_running():
                 self._json({'error': 'not running'}, 503)
@@ -6274,19 +6497,23 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 with GEO_REFRESH_LOCK:
                     _op = opener_proxy()
                     summary, info = geo_probe(_op, timeout=6)
-                    if info:
-                        remember_geo({'_geo': summary, '_geo_info': info})
                     # AI 组出口单独探一次（AI 站点走 AI 组，出口跟外网组不是一个）
                     ai_summary, ai_info = ai_exit_probe(_op, timeout=6)
-                    if ai_info:
-                        remember_ai_geo({'_ai_geo': ai_summary, '_ai_geo_info': ai_info})
+                    with _STATE_LOCK:
+                        if info:
+                            remember_geo({'_geo': summary, '_geo_info': info})
+                        if ai_info:
+                            remember_ai_geo({'_ai_geo': ai_summary, '_ai_geo_info': ai_info})
+                        if info or ai_info:
+                            save_state()
                     if info or ai_info:
-                        save_state()
                         status_invalidate()
-                st = state()
+                with _STATE_LOCK:
+                    st = copy.deepcopy(state())
                 if info or ai_info:
                     self._json({'ok': True, 'geo': st.get('exit_geo', ''), 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0), 'ai_exit_geo': st.get('ai_exit_geo', ''), 'ai_geo_info': st.get('ai_geo_info', {}), 'ai_geo_time': st.get('ai_geo_time', 0)})
                 else:
+                    log_error('api_geo', msg='各数据源均无响应，出口归属刷新失败')
                     self._json({'ok': False, 'error': '各数据源均无响应', 'geo_info': st.get('geo_info', {}), 'geo_time': st.get('geo_time', 0)})
         elif p == '/api/targets':
             def _fmt_t(g):
@@ -6358,9 +6585,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 self._json({'started': bool(jid), 'job': jid, 'busy': BUSY['op']})
             elif p == '/api/test':
                 def _test():
-                    st = state()
-                    st['testing'] = True
-                    save_state()
+                    with _STATE_LOCK:
+                        st = state()
+                        st['testing'] = True
+                        save_state()
                     try:
                         scope = b.get('scope', 'both')
                         if scope == 'global':
@@ -6369,9 +6597,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                             return cmd_test(6, do_global=False)
                         return cmd_test(6, do_global=True)
                     finally:
-                        st['testing'] = False
-                        st['last_test'] = int(time.time())
-                        save_state()
+                        with _STATE_LOCK:
+                            st['testing'] = False
+                            st['last_test'] = int(time.time())
+                            save_state()
                         _pick_progress('', 0)
                 jid = run_job('test', _test)
                 self._json({'started': bool(jid), 'job': jid, 'busy': BUSY['op']})
@@ -6484,18 +6713,21 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     # 对标 Clash Verge auto_close_connection：切节点即断旧连接，
                     # 防 keep-alive 把流量继续挂在旧节点上
                     close_all_connections()
-                    st = state()
-                    if group == GROUP_G:
-                        st['global_pinned'] = '' if name == GROUP_G_AUTO else name
-                        st.setdefault('bad_global', {}).pop(name, None)
-                    else:
-                        if name in (GROUP_AUTO, GROUP_FB, 'DIRECT'):
-                            st['pinned'] = '' if name == GROUP_AUTO else name
+                    with _STATE_LOCK:
+                        st = state()
+                        if group == GROUP_G:
+                            st['global_pinned'] = '' if name == GROUP_G_AUTO else name
+                            st.setdefault('bad_global', {}).pop(name, None)
                         else:
-                            st['pinned'] = name
-                        st['bad'].pop(name, None)
-                    save_state()
-                    self._json({'ok': True, 'pinned': st.get('pinned', ''), 'global_pinned': st.get('global_pinned', '')})
+                            if name in (GROUP_AUTO, GROUP_FB, 'DIRECT'):
+                                st['pinned'] = '' if name == GROUP_AUTO else name
+                            else:
+                                st['pinned'] = name
+                            st['bad'].pop(name, None)
+                        save_state()
+                        out_pinned = st.get('pinned', '')
+                        out_gpinned = st.get('global_pinned', '')
+                    self._json({'ok': True, 'pinned': out_pinned, 'global_pinned': out_gpinned})
             elif p == '/api/pin':
                 # 手动固定：选用并立即验证
                 if not _busy('pin'):
@@ -6505,7 +6737,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         ok = cmd_select(b.get('name', ''), b.get('group') or GROUP)
                     finally:
                         _free()
-                    self._json({'ok': ok, 'pinned': state().get('pinned', ''), 'global_pinned': state().get('global_pinned', '')})
+                    with _STATE_LOCK:
+                        out_pinned = state().get('pinned', '')
+                        out_gpinned = state().get('global_pinned', '')
+                    self._json({'ok': ok, 'pinned': out_pinned, 'global_pinned': out_gpinned})
             elif p == '/api/mode':
                 self._json(set_core_mode(b.get('mode', 'rule')))
             elif p == '/api/sysproxy':
@@ -6673,10 +6908,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                     jid = run_job('rules', lambda: cmd_reload() if is_running() else (build_core_config(), True)[-1])
                     self._json({'ok': True, 'job': jid, 'backup': bak})
             elif p == '/api/clearbad':
-                st = state()
-                st['bad'] = {k: v for k, v in (st.get('bad') or {}).items() if k}
-                st['bad_global'] = {k: v for k, v in (st.get('bad_global') or {}).items() if k}
-                save_state()
+                with _STATE_LOCK:
+                    st = state()
+                    st['bad'] = {k: v for k, v in (st.get('bad') or {}).items() if k}
+                    st['bad_global'] = {k: v for k, v in (st.get('bad_global') or {}).items() if k}
+                    save_state()
                 self._json({'ok': True})
             elif p == '/api/targets':
                 # 验证目标增删改（照 Clash Verge test_list）：action=add|del|core，group=ai|global
@@ -6705,9 +6941,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         self._json({'ok': False, 'error': '至少保留一个目标'})
                         return
                     cur = [t for t in cur if t.get('name') != name]
-                    st = state()
-                    (st['last_verify'] if grp == 'ai' else st.get('global_verify', {})).pop(name, None)
-                    save_state()
+                    with _STATE_LOCK:
+                        st = state()
+                        (st['last_verify'] if grp == 'ai' else st.get('global_verify', {})).pop(name, None)
+                        save_state()
                 elif act == 'core':
                     hit = False
                     for t in cur:
@@ -6730,21 +6967,31 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     grp = b.get('group') if b.get('group') in ('ai', 'global') else 'ai'
                     tv = verify_targets(grp)
-                    st = state()
                     if grp == 'ai':
                         res = verify_via_proxy(None, timeout=18, checks=tv)
-                        st['last_verify'] = verify_public(res)
-                        st['claude_region'] = res.get('_claude', '')
-                        remember_geo(res, st)
-                        remember_ai_geo(res, st)
+                        with _STATE_LOCK:
+                            st = state()
+                            st['last_verify'] = verify_public(res)
+                            st['claude_region'] = res.get('_claude', '')
+                            remember_geo(res, st)
+                            remember_ai_geo(res, st)
+                            save_state()
+                            out_results = st.get('last_verify')
+                            out_geo = st.get('exit_geo', '')
+                            out_claude = st.get('claude_region', '')
                     else:
                         res = verify_via_proxy(None, timeout=18, checks=tv, group='global')
-                        st['global_verify'] = verify_public(res)
-                        st['watch_global_ok'] = int(time.time())
-                    save_state()
-                    self._json({'ok': True, 'results': st.get('last_verify' if grp == 'ai' else 'global_verify'),
-                                'geo': st.get('exit_geo', ''),
-                                'claude': st.get('claude_region', ''), 'claude_note': res.get('_claude_note', '')})
+                        with _STATE_LOCK:
+                            st = state()
+                            st['global_verify'] = verify_public(res)
+                            st['watch_global_ok'] = int(time.time())
+                            save_state()
+                            out_results = st.get('global_verify')
+                            out_geo = st.get('exit_geo', '')
+                            out_claude = st.get('claude_region', '')
+                    self._json({'ok': True, 'results': out_results,
+                                'geo': out_geo,
+                                'claude': out_claude, 'claude_note': res.get('_claude_note', '')})
             elif p == '/api/window':
                 # 界面窗口控制：minimize 最小化到托盘（隐藏窗口，进程/内核继续）；
                 # close_console 退出控制台（内核/代理继续）；quit_all 退出并停止代理；show 恢复显示窗口
@@ -6781,6 +7028,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self._json({'error': 'not found'}, 404)
         except Exception as e:
+            log_error('console_POST:' + p, e, '接口处理异常')
             self._json({'ok': False, 'error': str(e)})
         finally:
             status_invalidate()     # 任何变更动作后让 /api/status 的短缓存立刻失效，页面下一次轮询看到新状态
@@ -7386,8 +7634,8 @@ def restart_console(delay=2):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception:
                 pass
-    except Exception:
-        pass
+    except Exception as e:
+        log_error('restart_console', e, '关闭旧控制台窗口失败（继续重启）')
     time.sleep(0.4)
     cmdl = os.path.join(ROOT, 'aiproxy.cmd')
     if os.path.exists(cmdl):
@@ -7417,29 +7665,33 @@ def restart_console(delay=2):
         try:
             subprocess.Popen(['powershell', '-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps],
                              creationflags=0x00000008 | 0x00000200, **kw)
-        except Exception:
-            pass
+        except Exception as e:
+            log_error('restart_console', e, '拉起新控制台进程失败')
     time.sleep(0.5)
     os._exit(0)
 
 
+@log_errors
 def _failover_to_backup(group='ai', verbose=True):
     """C2 备用池秒切：主节点连续失败时，先逐个试优选时验证过的备用节点（同组同地区），
     切过去复验通过就直接固定，不再跑 1.5–2 分钟的整轮优选。
     备用也失败才返回 False，让调用方走 pick_best / pick_global 全量重选。
     2026-12-25 加：此前 st['backup'] / st['global_backup'] 只存不用，主节点一挂永远整轮重选。"""
-    st = state()
     grp = GROUP if group == 'ai' else GROUP_G
     key_backup = 'backup' if group == 'ai' else 'global_backup'
     key_pinned = 'pinned' if group == 'ai' else 'global_pinned'
     key_bad = 'bad' if group == 'ai' else 'bad_global'
-    backups = [b for b in (st.get(key_backup) or []) if b]
+    with _STATE_LOCK:
+        st = state()
+        backups = [b for b in (st.get(key_backup) or []) if b]
+        bad_now = dict(st.get(key_bad) or {})
     if not backups:
         return False
     try:
         r = api('GET', '/proxies/%s' % q(grp), timeout=10)
         allm = r.get('all') if isinstance(r, dict) else None
-    except Exception:
+    except Exception as e:
+        log_error('_failover_to_backup', e, '读取 %s 组成员失败' % grp)
         return False
     if not isinstance(allm, list):
         return False
@@ -7447,19 +7699,21 @@ def _failover_to_backup(group='ai', verbose=True):
     cidx = core_indices(group, checks)
     lock = ai_lock_code() if group == 'ai' else ''
     # 备用只留还在组里的（订阅刷新后可能整批换名）；组里已消失的直接从备用表剔除
-    usable = [b for b in backups if b in allm and b not in st.get(key_bad, {})]
+    usable = [b for b in backups if b in allm and b not in bad_now]
     dropped = [b for b in backups if b not in allm]
     if dropped:
-        st[key_backup] = usable
-        save_state()
+        with _STATE_LOCK:
+            st[key_backup] = usable
+            save_state()
         if verbose:
             print('[备用切换] 剔除已不在组里的备用：%s' % '、'.join(dropped))
     if not usable:
         return False
     for name in usable:
         if not select_ok(select_node(name, None if group == 'ai' else GROUP_G)):
-            st.setdefault(key_bad, {})[name] = int(time.time())
-            save_state()
+            with _STATE_LOCK:
+                st.setdefault(key_bad, {})[name] = int(time.time())
+                save_state()
             continue
 
         def _do_verify_b():
@@ -7472,27 +7726,32 @@ def _failover_to_backup(group='ai', verbose=True):
             return ok2, r2
         ok, res = _verify_cached(group, name, _do_verify_b)
         if ok:
-            st[key_pinned] = name
-            st[key_backup] = [b for b in usable if b != name and b not in st.get(key_bad, {})]
-            merged = dict(st.get('last_verify') or {})
-            merged.update(verify_public(res))
-            st['last_verify'] = merged
-            st['claude_region'] = res.get('_claude', '')
-            remember_geo(res, st)
-            if group == 'ai':
-                remember_ai_geo(res, st)
-            save_state()
+            with _STATE_LOCK:
+                st[key_pinned] = name
+                st[key_backup] = [b for b in usable if b != name and b not in st.get(key_bad, {})]
+                merged = dict(st.get('last_verify') or {})
+                merged.update(verify_public(res))
+                st['last_verify'] = merged
+                st['claude_region'] = res.get('_claude', '')
+                remember_geo(res, st)
+                if group == 'ai':
+                    remember_ai_geo(res, st)
+                save_state()
+                left = list(st[key_backup])
             if verbose:
                 print('[备用切换] %s 主节点失败，已切到备用节点 %s（剩余备用：%s），跳过整轮优选。'
                       % ('AI 组' if group == 'ai' else '外网组', name,
-                         '、'.join(st[key_backup]) if st[key_backup] else '无'))
+                         '、'.join(left) if left else '无'))
             return True
-        st.setdefault(key_bad, {})[name] = int(time.time())
-        save_state()
+        with _STATE_LOCK:
+            st.setdefault(key_bad, {})[name] = int(time.time())
+            save_state()
         if verbose:
             print('[备用切换] 备用节点 %s 复验不过，拉黑试下一个' % name)
-    st[key_backup] = []
-    save_state()
+    with _STATE_LOCK:
+        st[key_backup] = []
+        save_state()
+    log_error('_failover_to_backup', msg='%s 备用节点全部失败，转整轮优选' % ('AI 组' if group == 'ai' else '外网组'))
     if verbose:
         print('[备用切换] 备用节点全部失败，转整轮优选。')
     return False
@@ -7584,27 +7843,31 @@ def _watch_next_nap(fails, interval, recheck=None):
     return min(interval, recheck) if fails == 1 else interval
 
 
+@log_errors
 def _recover_group(group, clear_pinned=False, verbose=True, tag='看门狗'):
     """节点切换的唯一入口（看门狗与熔断共用）：固定节点拉黑（或清除）→ 备用池秒切 → 备用全灭才整轮优选。
     调用方必须已持有 _busy 锁，并在 finally 里 _free()。"""
-    st = state()
     key_pinned = 'pinned' if group == 'ai' else 'global_pinned'
     key_bad = 'bad' if group == 'ai' else 'bad_global'
-    pinned = st.get(key_pinned) or ''
-    if clear_pinned:
-        st[key_pinned] = ''
-    elif pinned:
-        # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
-        st.setdefault(key_bad, {})[pinned] = int(time.time())
-    save_state()
+    with _STATE_LOCK:
+        st = state()
+        pinned = st.get(key_pinned) or ''
+        if clear_pinned:
+            st[key_pinned] = ''
+        elif pinned:
+            # 出口地区不符同样落黑名单：不清黑名单就会每轮都被选中重验一遍（延迟最低，排在最前）
+            st.setdefault(key_bad, {})[pinned] = int(time.time())
+        save_state()
     # 备用池秒切：备用里还有验证过的节点就先切备用（秒级），全灭才整轮优选
     if _failover_to_backup(group, verbose=verbose):
         return True
     print('[%s] %s备用节点不可用，重新优选节点…' % (tag, 'AI 组' if group == 'ai' else '外网组'))
     if group == 'ai':
-        pick_best(verbose=verbose)
+        res = pick_best(verbose=verbose)
     else:
-        pick_global(verbose=verbose)
+        res = pick_global(verbose=verbose)
+    if res is None:
+        log_error('_recover_group', msg='%s 整轮优选未选出可用节点' % ('AI 组' if group == 'ai' else '外网组'))
     return True
 
 
@@ -7618,11 +7881,13 @@ def _breaker_confirm_up(group):
             tg = verify_targets('global')
             url = tg[0][1] if tg else 'https://www.google.com/generate_204'
         r = api('GET', '/proxies/%s/delay?url=%s&timeout=8000' % (q(GROUP if group == 'ai' else GROUP_G), q(url)), timeout=15)
-    except Exception:
+    except Exception as e:
+        log_error('_breaker_confirm_up', e, '熔断前复核请求失败（%s）' % group)
         return False
     return 'delay' in r
 
 
+@log_errors
 def _breaker_loop(step=None, verbose=True):
     """熔断守护线程：每 BREAKER_STEP 秒增量读内核日志，按窗口统计 AI 组 / 外网组的节点拨号失败。
     达标且不在冷却期、没有别的长操作在跑 → 复核仍不通 → 立即切换节点。内核未运行或日志级别为 silent 时静默。"""
@@ -7672,10 +7937,12 @@ def _breaker_loop(step=None, verbose=True):
             finally:
                 _free()
         except Exception as e:
+            log_error('_breaker_loop', e, '熔断循环异常')
             if verbose:
                 print('[熔断] 异常：', e)
 
 
+@log_errors
 def watchdog(interval=None, verbose=True):
     """后台看门狗：每 interval 秒对当前固定节点做一次端点验证，连续失败就重新优选；外网组隔轮验一次。
     2026-12-24 修两点：一是原先 AI 轻探测成功就 continue，外网组隔轮验证永远轮不到（watch_global_ok 长期停更）；
@@ -7698,14 +7965,16 @@ def watchdog(interval=None, verbose=True):
             #    探测结果不能代表真实链路）→ 当轮直接重选，不等连续失败两次。
             repin_ai = False
             repin_g = False
-            st0 = state()
-            pg = st0.get('pinned') or ''
-            gg = st0.get('global_pinned') or ''
+            with _STATE_LOCK:
+                st0 = state()
+                pg = st0.get('pinned') or ''
+                gg = st0.get('global_pinned') or ''
             if pg:
                 r = api('GET', '/proxies/%s' % q(GROUP), timeout=10)
                 allm = r.get('all') if isinstance(r, dict) else None
                 if isinstance(allm, list) and pg not in allm:
                     repin_ai = True
+                    log_error('watchdog', msg='AI 固定节点 %r 已不在 %s 组成员里，立即重选' % (pg, GROUP))
                     if verbose:
                         print('[看门狗] %s AI 固定节点 %r 已不在 %s 组成员里（订阅已变），立即重选'
                               % (time.strftime('%H:%M:%S'), pg, GROUP))
@@ -7715,8 +7984,9 @@ def watchdog(interval=None, verbose=True):
                     # 实际流量走 now，两边长期背离，看门狗却拿 pinned 的名字报「出口不符」。
                     kp = (r.get('now') if isinstance(r, dict) else '') or ''
                     if kp and kp != pg and isinstance(allm, list) and kp in allm:
-                        st0['pinned'] = kp
-                        save_state()
+                        with _STATE_LOCK:
+                            st0['pinned'] = kp
+                            save_state()
                         if verbose:
                             print('[看门狗] %s 固定节点记录 %r 与内核实际 %r 不一致，按内核回写'
                                   % (time.strftime('%H:%M:%S'), pg, kp))
@@ -7726,6 +7996,7 @@ def watchdog(interval=None, verbose=True):
                 allm = r.get('all') if isinstance(r, dict) else None
                 if isinstance(allm, list) and gg not in allm:
                     repin_g = True
+                    log_error('watchdog', msg='外网组固定节点 %r 已不在 %s 组成员里，立即重选' % (gg, GROUP_G))
                     if verbose:
                         print('[看门狗] %s 外网组固定节点 %r 已不在 %s 组成员里（订阅已变），立即重选'
                               % (time.strftime('%H:%M:%S'), gg, GROUP_G))
@@ -7733,8 +8004,9 @@ def watchdog(interval=None, verbose=True):
                     # 外网组同样对账：state 的 global_pinned 与内核实际选中不一致时以内核为准
                     kp = (r.get('now') if isinstance(r, dict) else '') or ''
                     if kp and kp != gg and isinstance(allm, list) and kp in allm:
-                        st0['global_pinned'] = kp
-                        save_state()
+                        with _STATE_LOCK:
+                            st0['global_pinned'] = kp
+                            save_state()
                         if verbose:
                             print('[看门狗] %s 外网组固定节点记录 %r 与内核实际 %r 不一致，按内核回写'
                                   % (time.strftime('%H:%M:%S'), gg, kp))
@@ -7770,30 +8042,34 @@ def watchdog(interval=None, verbose=True):
                         cr, cnote, _, _ = anthropic_probe(opener_proxy(), 12)
                     if cr not in ('region', 'challenge') and not exit_bad:
                         fails = 0
-                        st = state()
-                        st['claude_region'] = cr
-                        st['watch_last_ok'] = int(time.time())
-                        remember_ai_geo(quick, st)
-                        save_state()
+                        with _STATE_LOCK:
+                            st = state()
+                            st['claude_region'] = cr
+                            st['watch_last_ok'] = int(time.time())
+                            remember_ai_geo(quick, st)
+                            save_state()
                         ai_ok = True
                 if not ai_ok and not exit_bad:
                     res = verify_via_proxy(cidx_ai, timeout=12, checks=checks_ai)
                     if node_ok_for_ai(res, checks_ai):
                         fails = 0
-                        st = state()
-                        # 这里只测了 core 子集：合并进旧结果，别冲掉非判定项
-                        merged = dict(st.get('last_verify') or {})
-                        merged.update(verify_public(res))
-                        st['last_verify'] = merged
-                        st['claude_region'] = res.get('_claude', '')
-                        remember_geo(res, st)
-                        remember_ai_geo(res, st)
-                        st['watch_last_ok'] = int(time.time())
-                        save_state()
+                        with _STATE_LOCK:
+                            st = state()
+                            # 这里只测了 core 子集：合并进旧结果，别冲掉非判定项
+                            merged = dict(st.get('last_verify') or {})
+                            merged.update(verify_public(res))
+                            st['last_verify'] = merged
+                            st['claude_region'] = res.get('_claude', '')
+                            remember_geo(res, st)
+                            remember_ai_geo(res, st)
+                            st['watch_last_ok'] = int(time.time())
+                            save_state()
                         ai_ok = True
                     else:
                         fails += 1
                         cnote = res.get('_claude_note') or cnote
+                        if fails >= 2:
+                            log_error('watchdog', msg='AI 组当前节点连续 %d 次验证失败' % fails)
                         if verbose:
                             print('[看门狗] %s 当前节点验证失败（第 %d 次）：%s%s%s' % (
                                 time.strftime('%H:%M:%S'), fails,
@@ -7813,9 +8089,10 @@ def watchdog(interval=None, verbose=True):
             # ---- 外网组：隔轮验证；固定名失效当轮立即重选 ----
             if repin_g and _busy('watchdog'):
                 try:
-                    st = state()
-                    st['global_pinned'] = ''
-                    save_state()
+                    with _STATE_LOCK:
+                        st = state()
+                        st['global_pinned'] = ''
+                        save_state()
                     print('[看门狗] 重新优选外网组节点…')
                     pick_global(verbose=verbose)
                     gfails = 0
@@ -7824,17 +8101,20 @@ def watchdog(interval=None, verbose=True):
             elif rounds % 2 == 0 and not BUSY['op']:
                 tv_g = verify_targets('global')
                 gres = verify_via_proxy(core_indices('global', tv_g), timeout=12, checks=tv_g, group='global')
-                st = state()
-                gv = dict(st.get('global_verify') or {})
-                gv.update({k: list(v) for k, v in gres.items()})   # 只测了 core 子集：合并，别冲掉非判定项
-                st['global_verify'] = gv
-                if node_ok_for_global(gres, tv_g):
-                    gfails = 0
-                    st['watch_global_ok'] = int(time.time())
+                with _STATE_LOCK:
+                    st = state()
+                    gv = dict(st.get('global_verify') or {})
+                    gv.update({k: list(v) for k, v in gres.items()})   # 只测了 core 子集：合并，别冲掉非判定项
+                    st['global_verify'] = gv
+                    if node_ok_for_global(gres, tv_g):
+                        gfails = 0
+                        st['watch_global_ok'] = int(time.time())
+                    else:
+                        gfails += 1
                     save_state()
-                else:
-                    gfails += 1
-                    save_state()
+                if gfails:
+                    if gfails >= 2:
+                        log_error('watchdog', msg='外网组当前节点连续 %d 次验证失败' % gfails)
                     if verbose:
                         print('[看门狗] 外网组当前节点验证失败（第 %d 次）：%s' % (gfails,
                               '  '.join('%s=%s' % (tv_g[i][0], gres.get(tv_g[i][0], (0, 0))[0]) for i in core_indices('global', tv_g))))
@@ -7845,6 +8125,7 @@ def watchdog(interval=None, verbose=True):
                         finally:
                             _free()
         except Exception as e:
+            log_error('watchdog', e, '看门狗异常')
             if verbose:
                 print('[看门狗] 异常：', e)
 
@@ -8070,15 +8351,8 @@ def _gui_log_setup():
     os.makedirs(LOGS, exist_ok=True)
     out_p = os.path.join(LOGS, 'gui.out.log')
     err_p = os.path.join(LOGS, 'gui.err.log')
-    # 2026-12-22 加：gui.out.log 轮转，超过 5MB 滚到 .old，与 mihomo.log 对齐，避免只增不减。
-    try:
-        if os.path.exists(out_p) and os.path.getsize(out_p) > 5 * 1024 * 1024:
-            old_p = out_p + '.old'
-            if os.path.exists(old_p):
-                os.remove(old_p)
-            os.replace(out_p, old_p)
-    except Exception:
-        pass
+    # 启动时按大小轮转 logs/ 下日志（保留最近 LOG_BACKUPS 份）；mihomo.log 由内核持有句柄，只在拉起内核前轮转
+    rotate_logs_dir(skip=('mihomo.log',))
 
     def ok(stream):
         try:
@@ -8110,6 +8384,7 @@ def _gui_log_setup():
                 traceback.print_exception(tp, val, tb, file=f)
         except Exception:
             pass
+        log_error('sys.excepthook', val, '未捕获异常')
     sys.excepthook = _hook
     try:
         threading.excepthook = lambda a: _hook(a.exc_type, a.exc_value, a.exc_traceback)
@@ -8154,6 +8429,7 @@ def _core_watchdog(step=30):
     while True:
         time.sleep(step)
         try:
+            rotate_logs_dir(skip=('mihomo.log',))
             if not os.path.exists(PID_PATH):
                 api_fails = 0
                 continue
@@ -8168,12 +8444,14 @@ def _core_watchdog(step=30):
                 if api_fails < 2:
                     continue
                 print('[自愈] 内核进程在但 API 无应答（疑似卡死），结束并重启')
+                log_error('_core_watchdog', msg='内核进程在但 API 连续无应答，判定卡死并重启')
                 try:
                     stop_core()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_error('_core_watchdog', e, '停止卡死内核失败')
             else:
                 print('[自愈] 内核进程消失，自动重启')
+                log_error('_core_watchdog', msg='内核进程消失，自动重启')
             # 避让：用户/看门狗正在跑长操作时本轮不抢，下轮再拉
             if BUSY['op']:
                 continue
@@ -8184,11 +8462,14 @@ def _core_watchdog(step=30):
                 start_fails = 0 if ok else start_fails + 1
             except Exception as e:
                 print('[自愈] 重启失败：', e)
+                log_error('_core_watchdog', e, '内核自愈重启异常')
                 start_fails += 1
             if start_fails >= 5:
                 print('[自愈] 连续失败 %d 次，退避 5 分钟' % start_fails)
+                log_error('_core_watchdog', msg='内核自愈连续失败 %d 次，退避 5 分钟' % start_fails)
                 time.sleep(300)
-        except Exception:
+        except Exception as e:
+            log_error('_core_watchdog', e, '内核自愈循环异常')
             continue
 
 
@@ -8240,13 +8521,14 @@ def _cmd_gui_run(open_browser=True, serve_only=False, elevated=False, tun_on=Fal
     # 上次进程若在测速途中被结束（关窗/杀进程/重启控制台），state 里的 testing 会残留为 True，
     # 面板就会一直显示「测速中」、再点测速也被挡。启动即清一次。
     try:
-        _st0 = state()
-        if _st0.get('testing'):
-            _st0['testing'] = False
-            save_state()
-            print('[state] 已清除上次异常退出遗留的 testing 标记')
-    except Exception:
-        pass
+        with _STATE_LOCK:
+            _st0 = state()
+            if _st0.get('testing'):
+                _st0['testing'] = False
+                save_state()
+                print('[state] 已清除上次异常退出遗留的 testing 标记')
+    except Exception as e:
+        log_error('_cmd_gui_run', e, '清理遗留 testing 标记失败')
     # 单实例：已有可用实例则激活窗口并退出本进程，不重复打开（像 AFS）
     if elevated:
         elevated_takeover(tun_on)      # UAC 提权后的管理员实例：接管旧实例，不走单实例退出
