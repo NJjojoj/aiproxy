@@ -224,6 +224,7 @@ DEFAULTS = {
     # 外网组地区偏好（2026-12-25 加，2026-12-29 改 HK 优先）：按顺序优先验证/入选这些地区的节点，
     # 空列表 = 不偏好。只影响候选排序，不否决其它地区；HK 过不了核心站时按 sens/兜底地区自动回退。
     'global_region_prefer': ['HK', 'TW', 'JP', 'SG', 'US'],
+    'theme': 'light',          # 新安装默认使用简约浅色界面；用户可在设置中切换深色/跟随系统
     'log_level': 'info',
     'rule_sets': {'ai': True, 'global': True, 'reject': False},   # 规则开关：AI 域名 / 外网通用域名 / 广告拦截
     'final': 'DIRECT',     # 都不命中时：DIRECT（国内直连，默认）或 PROXY（全局）
@@ -5507,6 +5508,61 @@ UPDATE_DIRS = ('web', 'tools', 'runtime/webview')
 BACKUP_DIR = os.path.join(ROOT, 'run', 'backup')
 
 
+def _safe_extract_zip(zf, destination, max_files=20000,
+                       max_file_size=512 * 1024 * 1024,
+                       max_total_size=2 * 1024 * 1024 * 1024):
+    """安全解压更新包；限制文件数/解压体积，并拒绝路径穿越及符号链接。"""
+    root = os.path.realpath(destination)
+    os.makedirs(root, exist_ok=True)
+    infos = zf.infolist()
+    if len(infos) > max_files:
+        raise ValueError('更新包文件数量超过限制（最多 %d 个）' % max_files)
+    total_size = 0
+    actual_total_size = 0
+    # 先扫描全部 ZIP 元数据，资源限制不通过时不创建任何解压文件。
+    for info in infos:
+        if info.file_size < 0 or info.file_size > max_file_size:
+            raise ValueError('更新包单文件解压大小超过限制：%s' % info.filename[:160])
+        total_size += info.file_size
+        if total_size > max_total_size:
+            raise ValueError('更新包总解压大小超过限制（最多 %d 字节）' % max_total_size)
+    for info in infos:
+        name = info.filename
+        if not name or '\x00' in name:
+            raise ValueError('更新包包含空路径或 NUL 字符')
+        normalized = name.replace('\\', '/')
+        if normalized.startswith('/') or (len(normalized) >= 2 and normalized[1] == ':'):
+            raise ValueError('更新包包含绝对路径：%s' % name[:160])
+        parts = normalized.split('/')
+        if any(part in ('..', '.') for part in parts if part):
+            raise ValueError('更新包包含路径穿越：%s' % name[:160])
+        if ':' in normalized:
+            raise ValueError('更新包包含盘符或 ADS 路径：%s' % name[:160])
+        mode = (info.external_attr >> 16) & 0xFFFF
+        if (mode & 0o170000) == 0o120000:
+            raise ValueError('更新包不允许包含符号链接：%s' % name[:160])
+        target = os.path.realpath(os.path.join(root, *[p for p in parts if p]))
+        try:
+            if os.path.commonpath((root, target)) != root:
+                raise ValueError('更新包解压路径越界：%s' % name[:160])
+        except ValueError:
+            raise ValueError('更新包解压路径越界：%s' % name[:160])
+        if info.is_dir() or normalized.endswith('/'):
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        written = 0
+        with zf.open(info, 'r') as src, open(target, 'wb') as dst:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                actual_total_size += len(chunk)
+                if written > max_file_size or actual_total_size > max_total_size:
+                    raise ValueError('更新包实际解压数据超过资源限制：%s' % name[:160])
+                dst.write(chunk)
+
 def _copy_over(src, dst):
     """覆盖单个文件：目标被占用（正在运行的 exe/dll）时先改名让位，再把新文件写进去。
     Windows 允许重命名运行中的程序文件，但不允许直接覆盖，所以自更新必须先让位。"""
@@ -5526,16 +5582,16 @@ def _copy_over(src, dst):
 
 
 def _merge_tree(src_dir, dst_dir):
-    """按文件合并目录（不整目录删除重建），供自更新覆盖 web/ tools/ runtime/webview。"""
+    """按文件合并目录；目录创建或文件复制失败均抛错，交由更新事务回滚。"""
     for base, _dirs, files in os.walk(src_dir):
         rel = os.path.relpath(base, src_dir)
         target = dst_dir if rel == '.' else os.path.join(dst_dir, rel)
-        try:
-            os.makedirs(target, exist_ok=True)
-        except Exception:
-            continue
+        os.makedirs(target, exist_ok=True)
         for f in files:
-            _copy_over(os.path.join(base, f), os.path.join(target, f))
+            src = os.path.join(base, f)
+            dst = os.path.join(target, f)
+            if not _copy_over(src, dst):
+                raise OSError('更新文件复制失败：%s' % os.path.relpath(src, src_dir))
 
 
 def _latest_load(force):
@@ -5592,39 +5648,53 @@ def latest_release(force=False):
 
 
 def _rollback_update(bk, added_files=None, added_dirs=None):
-    """自更新回滚：恢复备份过的旧文件/目录，并删掉这次更新新增的文件与目录。
-    只恢复备份过的文件不够——新版新增的 web/、tools/ 文件会残留在盘上，和旧版程序混在一起。"""
+    """恢复更新前备份；任何恢复/清理失败均返回 False，禁止报告为完整回滚。"""
+    def _log(message):
+        try:
+            print(message)
+        except Exception:
+            pass  # 控制台编码异常不能中断回滚流程
+    ok = True
     for f in UPDATE_FILES:
         src = os.path.join(bk, f)
         dst = os.path.join(ROOT, f)
         try:
             if os.path.exists(src):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
             elif os.path.exists(dst):
-                os.remove(dst)          # 更新前没有这个文件（本次新增）→ 删掉
+                os.remove(dst)
         except Exception as e:
-            print('回滚恢复失败 %s：%s' % (f, e))
+            ok = False
+            _log('回滚恢复失败 %s：%s' % (f, e))
     for d in UPDATE_DIRS:
         src = os.path.join(bk, d)
         dst = os.path.join(ROOT, d)
         if os.path.exists(src):
-            shutil.rmtree(dst, ignore_errors=True)
             try:
+                if os.path.exists(dst):
+                    shutil.rmtree(dst)
                 shutil.copytree(src, dst)
             except Exception as e:
-                print('回滚恢复目录失败 %s：%s' % (d, e))
+                ok = False
+                _log('回滚恢复目录失败 %s：%s' % (d, e))
     for p in (added_files or []):
         try:
             if os.path.exists(p):
                 os.remove(p)
         except Exception as e:
-            print('回滚删除新增文件失败 %s：%s' % (p, e))
+            ok = False
+            _log('回滚删除新增文件失败 %s：%s' % (p, e))
     for p in sorted(added_dirs or [], key=len, reverse=True):
         try:
             if os.path.isdir(p):
-                shutil.rmtree(p, ignore_errors=True)
-        except Exception:
-            pass
+                shutil.rmtree(p)
+        except Exception as e:
+            ok = False
+            _log('回滚删除新增目录失败 %s：%s' % (p, e))
+    if not ok:
+        _log('警告：自动回滚未能完整恢复，请保留备份目录并检查文件权限。')
+    return ok
 
 
 def cmd_update(apply=False):
@@ -5669,8 +5739,13 @@ def cmd_update(apply=False):
     tmp = os.path.join(RUN, 'update')
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp, exist_ok=True)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        z.extractall(tmp)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            _safe_extract_zip(z, tmp)
+    except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        print('更新包解压失败，已拒绝应用：%s' % e)
+        return False
     # 压缩包可能带一层目录
     cand = tmp
     if not os.path.exists(os.path.join(tmp, 'aiproxy.py')):
@@ -5728,7 +5803,8 @@ def cmd_update(apply=False):
                 _merge_tree(srcd, dstd)
     except Exception as e:
         print('复制新版文件失败，已回滚：%s' % e)
-        _rollback_update(bk, added_files, added_dirs)
+        if not _rollback_update(bk, added_files, added_dirs):
+            print('严重警告：自动回滚不完整，备份目录：%s' % bk)
         return False
     # 语法自检：新版编译不过就把旧版放回去
     out = subprocess.run([sys.executable, '-m', 'py_compile', os.path.join(ROOT, 'aiproxy.py')],
