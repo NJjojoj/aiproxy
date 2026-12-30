@@ -5392,6 +5392,25 @@ STATIC = {
     '/favicon.ico': ('favicon.svg', 'image/svg+xml'),
 }
 
+# 控制台会话级 CSRF token：启动时随机生成，注入首页 HTML 的 meta，POST/DELETE 需带 X-AIProxy-Token。
+# 注意：自定义头/token 只是 CSRF/跨站防护，不是身份认证，不能替代真正的权限校验。
+_CONSOLE_TOKEN = secrets.token_hex(16)
+
+
+def _inject_console_token(body):
+    try:
+        if b'aiproxy-token' in body:
+            return body
+        meta = ('<meta name="aiproxy-token" content="%s">' % _CONSOLE_TOKEN).encode('utf-8')
+        low = body.lower()
+        i = low.find(b'<head>')
+        if i >= 0:
+            pos = i + len(b'<head>')
+            return body[:pos] + meta + body[pos:]
+        return meta + body
+    except Exception:
+        return body
+
 
 def pac_text():
     port = cfg()['port']
@@ -6268,28 +6287,48 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
     MAX_BODY = 8 * 1024 * 1024     # 控制台接口只收小 JSON；大 Content-Length 直接拒，别把内存读爆
 
-    def _guard(self):
-        """只接受本机页面调 /api/*：Host 必须是回环地址，带 Origin 的请求必须同源。
-        拦两类：DNS rebinding（域名解析到 127.0.0.1 时 Host 是攻击者域名）与本机其它进程/网页跨域乱调
-        （POST 用 text/plain 属 CORS 简单请求，不需要预检，浏览器里任意页面都能发出来）。"""
-        host = (self.headers.get('Host') or '').strip().lower()
-        if host.startswith('['):
-            host = host[:host.find(']') + 1] if ']' in host else host
-        else:
-            host = host.split(':')[0]
-        if host not in ('127.0.0.1', 'localhost', '[::1]'):
+    def _guard(self, check_token=False):
+        """控制台请求防护：
+        - Host 头只认 127.0.0.1 / localhost（拦 DNS rebinding 与非本机 Host）；
+        - Origin 若存在必须是 http(s)://127.0.0.1 或 localhost，且端口与 Host 一致；
+        - Sec-Fetch-Site 为 cross-site 一律拒绝；
+        - POST/DELETE 额外要求 X-AIProxy-Request: 1 与页面注入的会话级 X-AIProxy-Token。
+        """
+        host_raw = (self.headers.get('Host') or '').strip().lower()
+        if not host_raw or '[' in host_raw:
             self._json({'error': 'bad host'}, 403)
             return False
-        # Origin 只校验主机名是否回环，不锁端口：改完 web_port 后页面还挂在旧端口上，
-        # 锁端口会把主人自己页面的 POST 全挡成 403，等重启才恢复。
+        host, _, port = host_raw.partition(':')
+        if host not in ('127.0.0.1', 'localhost'):
+            self._json({'error': 'bad host'}, 403)
+            return False
         org = (self.headers.get('Origin') or '').strip().lower()
         if org:
             try:
-                oh = (urllib.parse.urlparse(org).hostname or '')
+                ou = urllib.parse.urlparse(org)
+                oh = ou.hostname or ''
+                scheme = ou.scheme or ''
+                op = str(ou.port or (443 if scheme == 'https' else 80))
             except Exception:
-                oh = ''
-            if oh not in ('127.0.0.1', 'localhost', '::1'):
+                oh, scheme, op = '', '', ''
+            if scheme not in ('http', 'https') or oh not in ('127.0.0.1', 'localhost'):
                 self._json({'error': 'bad origin'}, 403)
+                return False
+            hport = port or ('443' if scheme == 'https' else '80')
+            if op != hport:
+                self._json({'error': 'bad origin'}, 403)
+                return False
+        sfs = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+        if sfs == 'cross-site':
+            self._json({'error': 'cross-site rejected'}, 403)
+            return False
+        if check_token:
+            if (self.headers.get('X-AIProxy-Request') or '').strip() != '1':
+                self._json({'error': 'missing request marker'}, 403)
+                return False
+            tok = (self.headers.get('X-AIProxy-Token') or '').strip()
+            if not tok or not secrets.compare_digest(tok, _CONSOLE_TOKEN):
+                self._json({'error': 'bad token'}, 403)
                 return False
         return True
 
@@ -6335,7 +6374,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         p, qs = u.path, urllib.parse.parse_qs(u.query)
-        if p.startswith('/api/') and not self._guard():
+        if not self._guard(check_token=False):
             return
         if p in STATIC:
             fn, ctype = STATIC[p]
@@ -6346,6 +6385,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 log_error('console_static', e, '读取静态文件失败：%s' % fn)
                 self._text('缺少 %s' % fn, code=500)
+                return
+            if fn == 'index.html':
+                # 每次打开页面注入当前会话 token；不缓存 HTML，避免控制台重启后拿到旧 token
+                self._send(_inject_console_token(body), ctype)
                 return
             # 静态资源走 ETag：app.js/app.css 每次开窗都拉一遍，没改就回 304
             tag = '"%s"' % hashlib.md5(body).hexdigest()[:16]
@@ -6533,7 +6576,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
-        if not self._guard():
+        if not self._guard(check_token=True):
             return
         if u.path == '/api/connections':
             cid = (qs.get('id') or [''])[0]
@@ -6545,7 +6588,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
-        if not self._guard():
+        if not self._guard(check_token=True):
             return
         b = self._body()
         if b is None:

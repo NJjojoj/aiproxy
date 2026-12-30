@@ -1,6 +1,12 @@
 /* aiproxy 控制台前端 — 原生 JS，无构建。仿 Clash Verge Rev 布局：首页 / 代理 / 订阅 / 连接 / 规则 / 日志 / 设置 */
 'use strict';
 const NOSSE = /[?&]nosse=1/.test(location.search);   // 无头截图 / DOM 校验模式：不建 SSE，页面静默轮询
+const CSRF_TOKEN = ((document.querySelector('meta[name="aiproxy-token"]') || {}).content) || '';
+function reqHeaders(withToken, extra) {
+  const h = Object.assign({ 'X-AIProxy-Request': '1' }, extra || {});
+  if (withToken && CSRF_TOKEN) h['X-AIProxy-Token'] = CSRF_TOKEN;
+  return h;
+}
 
 const PREF = { logLevel: 'aiproxy.logLevel', connSort: 'aiproxy.connSort', showDead: 'aiproxy.showDead' };
 function prefGet(k, d) { try { const v = localStorage.getItem(PREF[k]); return v === null || v === undefined ? d : v; } catch (e) { return d; } }
@@ -88,7 +94,8 @@ function normLog(l) {                       // 把 mihomo 原始行里的 time/l
 }
 
 async function api(path, body, method) {
-  const opt = { method: method || (body !== undefined ? 'POST' : 'GET'), headers: {} };
+  const m = method || (body !== undefined ? 'POST' : 'GET');
+  const opt = { method: m, headers: reqHeaders(m !== 'GET') };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   const r = await fetch(path, opt);
   const txt = await r.text();
@@ -610,7 +617,7 @@ async function loadEnv(force) {
   try {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 8000);
-    const r = await fetch('/api/env', { signal: ctl.signal });
+    const r = await fetch('/api/env', { signal: ctl.signal, headers: reqHeaders(false) });
     clearTimeout(timer);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     data = await r.json();
@@ -962,7 +969,7 @@ function renderRuleRows() {
 }
 async function openRulesEditor(file) {
   const g = file === 'google';
-  const r = await fetch('/api/rules-file' + (g ? '?file=google' : '')); const text = await r.text();
+  const r = await fetch('/api/rules-file' + (g ? '?file=google' : ''), { headers: reqHeaders(false) }); const text = await r.text();
   const name = g ? 'google-domains.txt' : 'ai-domains.txt';
   const hint = g
     ? '本表只放 Google 网页域名：<code>@AI 域名</code> 走 AI 组。与 <code>ai-domains.txt</code> 分开维护，国内直连例外仍在主表。'
@@ -1081,7 +1088,7 @@ async function renderEnvTable(el) {
     let data = null, err = '';
     try {
       const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 8000);
-      const r = await fetch('/api/env', { signal: ctl.signal }); clearTimeout(timer);
+      const r = await fetch('/api/env', { signal: ctl.signal, headers: reqHeaders(false) }); clearTimeout(timer);
       if (!r.ok) throw new Error('HTTP ' + r.status);
       data = await r.json();
     } catch (e) { err = e && e.name === 'AbortError' ? '请求超时（8 秒）' : (e && e.message ? e.message : String(e)); }
