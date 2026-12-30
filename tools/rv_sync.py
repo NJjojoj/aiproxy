@@ -39,16 +39,46 @@ def opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+_TOKEN = None
+
+
+def console_token():
+    global _TOKEN
+    if _TOKEN is None:
+        _TOKEN = ''
+        try:
+            with opener().open(API + '/', timeout=5) as r:
+                html = r.read().decode('utf-8', 'replace')
+            marker = 'name="aiproxy-token" content="'
+            i = html.find(marker)
+            if i >= 0:
+                j = html.find('"', i + len(marker))
+                if j > i:
+                    _TOKEN = html[i + len(marker):j]
+        except Exception:
+            pass
+    return _TOKEN
+
+
 def api(path, payload=None, timeout=90):
-    data = None if payload is None else json.dumps(payload).encode('utf-8')
-    req = urllib.request.Request(API + path, data=data, method='GET' if payload is None else 'POST')
-    if data is not None:
-        req.add_header('Content-Type', 'application/json')
-    try:
-        with opener().open(req, timeout=timeout) as r:
-            return r.status, r.read().decode('utf-8', 'replace')
-    except Exception as e:
-        return 'ERR', str(e)[:300]
+    global _TOKEN
+    for attempt in (0, 1):
+        data = None if payload is None else json.dumps(payload).encode('utf-8')
+        req = urllib.request.Request(API + path, data=data, method='GET' if payload is None else 'POST')
+        if data is not None:
+            req.add_header('Content-Type', 'application/json')
+            req.add_header('X-AIProxy-Request', '1')
+            tok = console_token()
+            if tok:
+                req.add_header('X-AIProxy-Token', tok)
+        try:
+            with opener().open(req, timeout=timeout) as r:
+                return r.status, r.read().decode('utf-8', 'replace')
+        except Exception as e:
+            if getattr(e, 'code', None) == 403 and data is not None and attempt == 0:
+                _TOKEN = None
+                continue
+            return 'ERR', str(e)[:300]
 
 
 def rv_port():

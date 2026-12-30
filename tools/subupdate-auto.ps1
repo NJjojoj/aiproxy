@@ -41,7 +41,12 @@ try {
 }
 if (-not $sec) { Log '失败：run\config.json 里没有 secret'; exit 1 }
 
-$hdr = @{ Authorization = 'Bearer ' + $sec }
+$hdr = @{ Authorization = 'Bearer ' + $sec; 'X-AIProxy-Request' = '1' }
+try {
+  $html = (Invoke-WebRequest -Uri 'http://127.0.0.1:7899/' -UseBasicParsing -TimeoutSec 10).Content
+  $m = [regex]::Match($html, 'name="aiproxy-token" content="([^"]+)"')
+  if ($m.Success) { $hdr['X-AIProxy-Token'] = $m.Groups[1].Value }
+} catch { }
 $body = [System.Text.Encoding]::UTF8.GetBytes('{}')
 
 try {

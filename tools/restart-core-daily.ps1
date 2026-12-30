@@ -32,7 +32,12 @@ try {
   exit 1
 }
 if (-not $sec) { Log '失败：run\config.json 里没有 secret'; exit 1 }
-$hdr = @{ Authorization = 'Bearer ' + $sec }
+$hdr = @{ Authorization = 'Bearer ' + $sec; 'X-AIProxy-Request' = '1' }
+try {
+  $html = (Invoke-WebRequest -Uri ($base + '/') -UseBasicParsing -TimeoutSec 10).Content
+  $m = [regex]::Match($html, 'name="aiproxy-token" content="([^"]+)"')
+  if ($m.Success) { $hdr['X-AIProxy-Token'] = $m.Groups[1].Value }
+} catch { }
 
 function Get-Status {
   try { return Invoke-RestMethod -Uri ($base + '/api/status') -Headers $hdr -TimeoutSec 15 } catch { return $null }
