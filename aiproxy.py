@@ -6287,6 +6287,19 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
     MAX_BODY = 8 * 1024 * 1024     # 控制台接口只收小 JSON；大 Content-Length 直接拒，别把内存读爆
 
+    def _reject(self, code, obj):
+        # 拒绝请求前把已到达的小请求体读掉：Windows 下未读完 body 直接关连接会触发 RST，
+        # 客户端可能收不到 403 响应（CI Windows 实测 ConnectionAbortedError）。
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+            if 0 < n <= self.MAX_BODY:
+                self.rfile.read(n)
+            elif n > self.MAX_BODY:
+                self.close_connection = True
+        except Exception:
+            pass
+        self._json(obj, code)
+
     def _guard(self, check_token=False):
         """控制台请求防护：
         - Host 头只认 127.0.0.1 / localhost（拦 DNS rebinding 与非本机 Host）；
@@ -6296,11 +6309,11 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         """
         host_raw = (self.headers.get('Host') or '').strip().lower()
         if not host_raw or '[' in host_raw:
-            self._json({'error': 'bad host'}, 403)
+            self._reject(403, {'error': 'bad host'})
             return False
         host, _, port = host_raw.partition(':')
         if host not in ('127.0.0.1', 'localhost'):
-            self._json({'error': 'bad host'}, 403)
+            self._reject(403, {'error': 'bad host'})
             return False
         org = (self.headers.get('Origin') or '').strip().lower()
         if org:
@@ -6312,23 +6325,23 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 oh, scheme, op = '', '', ''
             if scheme not in ('http', 'https') or oh not in ('127.0.0.1', 'localhost'):
-                self._json({'error': 'bad origin'}, 403)
+                self._reject(403, {'error': 'bad origin'})
                 return False
             hport = port or ('443' if scheme == 'https' else '80')
             if op != hport:
-                self._json({'error': 'bad origin'}, 403)
+                self._reject(403, {'error': 'bad origin'})
                 return False
         sfs = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
         if sfs == 'cross-site':
-            self._json({'error': 'cross-site rejected'}, 403)
+            self._reject(403, {'error': 'cross-site rejected'})
             return False
         if check_token:
             if (self.headers.get('X-AIProxy-Request') or '').strip() != '1':
-                self._json({'error': 'missing request marker'}, 403)
+                self._reject(403, {'error': 'missing request marker'})
                 return False
             tok = (self.headers.get('X-AIProxy-Token') or '').strip()
             if not tok or not secrets.compare_digest(tok, _CONSOLE_TOKEN):
-                self._json({'error': 'bad token'}, 403)
+                self._reject(403, {'error': 'bad token'})
                 return False
         return True
 
