@@ -52,7 +52,7 @@
 
 ## 快速开始
 
-1. 在仓库页面点 `aiproxy-1.1.18-win-x64.zip` → 右侧 Download raw file（或 `git clone` 后取该文件），解压到任意目录（路径不要含空格更稳）。
+1. 到 [Releases](https://github.com/NJjojoj/aiproxy/releases) 下载最新版 `aiproxy-<版本>-win-x64.zip`（发行包不再入库，作为 Release 附件发布），解压到任意目录（路径不要含空格更稳）。
 2. 双击 `aiproxy.cmd`（无参 = 控制台 + 内核 + 看门狗），自动拉起内核、优选节点并打开控制台 `http://127.0.0.1:7899/`。
 3. 给应用填代理：`127.0.0.1:7898`（HTTP 与 SOCKS5 同端口）。
 
@@ -129,8 +129,7 @@ aiproxy/
 ├─ aiproxy.py             控制器（单文件，零第三方依赖）
 ├─ aiproxy.cmd            Windows 启动器（无参 = 控制台；带参 = 透传命令）
 ├─ aiproxy.ico            程序图标
-├─ latest.json            自更新清单（版本 / 包 / 下载地址 / sha256 / 大小）
-├─ aiproxy-1.1.18-win-x64.zip   发布包
+├─ latest.json            自更新清单（版本 / 包 / 下载地址 → Releases 附件 / sha256 / 大小）
 ├─ rules/
 │  ├─ ai-domains.txt      主表：AI 域名 + @DIRECT 例外
 │  └─ google-domains.txt  Google / Gemini 专表（@AI 组）
@@ -145,7 +144,7 @@ aiproxy/
 
 ## 打包与自更新
 
-- 打包：在源码根目录执行 `python aiproxy.py pack`，生成发布 zip 与 `latest.json`（版本 / 包名 / 下载地址 / sha256 / 大小 / 更新说明）。
+- 打包：在源码根目录执行 `python aiproxy.py pack`，生成发布 zip 与 `latest.json`（版本 / 包名 / 下载地址 / sha256 / 大小 / 更新说明）；`python aiproxy.py release` 会把 `latest.json` 等推到 main，并用 `gh release` 把 zip 上传为 GitHub Releases 附件（zip 不入库）。
 - 自更新：客户端读取根目录 `latest.json`，比对版本后下载更新包，只覆盖程序文件与 `web/`、`tools/`，不碰配置、订阅、规则、内核与运行时；旧版自动备份。
 - 自更新清单优先取新鲜 raw，避免 CDN 缓存旧版误报降级。
 
@@ -192,8 +191,8 @@ aiproxy/
 
 ## 仓库文件说明
 
-- `aiproxy.py`：主程序；`aiproxy.cmd` / `AFS-AI代理启动.cmd`：Windows 启动入口。
-- `aiproxy-*-win-x64.zip`：各版本打包文件，优先用版本号最新的包。
+- `aiproxy.py`：主程序；`aiproxy.cmd`：Windows 启动入口。
+- 发行包：见 GitHub Releases 附件（`aiproxy-<版本>-win-x64.zip`，不再入库）。
 - `rules/`、`web/`、`tools/`、`docs/`：分流规则、本地页面、辅助工具与文档。
 - 配套订阅仓库：[`NJjojoj/clash-sub`](https://github.com/NJjojoj/clash-sub)。
 
