@@ -5306,11 +5306,17 @@ UPDATE_DIRS = ('web', 'tools', 'runtime/webview')
 BACKUP_DIR = os.path.join(ROOT, 'run', 'backup')
 
 
-def _safe_extract_zip(zf, destination):
-    """安全解压更新包，拒绝路径穿越、绝对路径、盘符/ADS 路径和符号链接。"""
+def _safe_extract_zip(zf, destination, max_files=20000,
+                       max_file_size=512 * 1024 * 1024,
+                       max_total_size=2 * 1024 * 1024 * 1024):
+    """安全解压更新包；限制文件数/解压体积，并拒绝路径穿越及符号链接。"""
     root = os.path.realpath(destination)
     os.makedirs(root, exist_ok=True)
-    for info in zf.infolist():
+    infos = zf.infolist()
+    if len(infos) > max_files:
+        raise ValueError('更新包文件数量超过限制（最多 %d 个）' % max_files)
+    total_size = 0
+    for info in infos:
         name = info.filename
         if not name or '\x00' in name:
             raise ValueError('更新包包含空路径或 NUL 字符')
@@ -5325,6 +5331,11 @@ def _safe_extract_zip(zf, destination):
         mode = (info.external_attr >> 16) & 0xFFFF
         if (mode & 0o170000) == 0o120000:
             raise ValueError('更新包不允许包含符号链接：%s' % name[:160])
+        if info.file_size < 0 or info.file_size > max_file_size:
+            raise ValueError('更新包单文件解压大小超过限制：%s' % name[:160])
+        total_size += info.file_size
+        if total_size > max_total_size:
+            raise ValueError('更新包总解压大小超过限制（最多 %d 字节）' % max_total_size)
         target = os.path.realpath(os.path.join(root, *[p for p in parts if p]))
         try:
             if os.path.commonpath((root, target)) != root:
