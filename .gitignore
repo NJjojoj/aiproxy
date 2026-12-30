@@ -26,3 +26,6 @@ subs/*.yaml
 *.bak*
 *.old-*
 docs/归档/
+
+# 历史报告已移出仓库，转存 D:\AI\aiproxy-reports\（防回流）
+报告/
