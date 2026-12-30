@@ -46,9 +46,11 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const fmtB = n => { n = Number(n) || 0; if (n < 1024) return n.toFixed(0) + ' B'; if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'; if (n < 1073741824) return (n / 1048576).toFixed(2) + ' MB'; return (n / 1073741824).toFixed(2) + ' GB'; };
 const fmtRate = n => fmtB(n) + '/s';
 const fmtMs = d => (d > 0 ? Math.round(d) : '超时');
-const fmtDur = s => { s = Math.floor(Number(s) || 0); if (s < 60) return s + ' 秒'; if (s < 3600) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'; if (s < 86400) return Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分'; return Math.floor(s / 86400) + ' 天 ' + Math.floor(s % 86400 / 3600) + ' 小时'; };
+const fmtDur = s => { s = Math.max(0, Math.floor(Number(s) || 0)); if (s < 60) return s + ' 秒'; if (s < 3600) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'; if (s < 86400) return Math.floor(s / 3600) + ' 小时 ' + Math.floor(s % 3600 / 60) + ' 分'; return Math.floor(s / 86400) + ' 天 ' + Math.floor(s % 86400 / 3600) + ' 小时'; };
 const fmtEvery = s => { s = Math.floor(Number(s) || 0); if (s >= 60 && s % 60 === 0) return (s / 60) + ' 分钟'; if (s >= 60) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'; return s + ' 秒'; };
-const ago = ts => { if (!ts) return '—'; const d = Date.now() / 1000 - Number(ts); if (!isFinite(d) || d < 0 || d > 1e9) return '—'; if (d < 5) return '刚刚'; return fmtDur(d) + '前'; };
+/* 全局「X 前」统一走 fmtAgo：秒数一律取整，>60 秒显示「X 分 Y 秒」，>1 小时「X 小时 Y 分」 */
+const fmtAgo = ts => { const t = Number(ts); if (!t) return '—'; const d = Math.floor(Date.now() / 1000 - t); if (!isFinite(d) || d < 0 || d > 1e9) return '—'; if (d < 5) return '刚刚'; return fmtDur(d) + '前'; };
+const ago = fmtAgo;
 const durSince = ts => { const t = typeof ts === 'number' ? ts : Date.parse(ts); if (!t || !isFinite(t)) return '—'; const d = (Date.now() - t) / 1000; if (d < 0 || d > 1e9) return '—'; return fmtDur(d); };
 const dlClass = n => !n.alive ? 'x' : (!n.delay ? 'x' : n.delay <= 300 ? 'g' : n.delay <= 800 ? 'y' : 'r');
 const dlText = n => !n.alive || !n.delay ? '×' : n.delay;
@@ -400,7 +402,7 @@ function paintHomeLive() {
   set('hs-mem', fmtB(t.mem || 0));
   if (UI.page !== 'home') return;   // 以下只更新首页
   set('hs-uptime', fmtDur(s.uptime));
-  const gt = $('#hs-geo-time'); if (gt) { const tA = s.ai_geo_time || 0, tG = s.geo_time || 0; gt.textContent = tA ? 'AI 出口更新于 ' + ago(tA) : (tG ? '更新于 ' + ago(tG) : ''); }
+  const gt = $('#hs-geo-time'); if (gt) { const tA = s.ai_geo_time || 0, tG = s.geo_time || 0; gt.textContent = tA ? 'AI 出口更新于 ' + fmtAgo(tA) : (tG ? '更新于 ' + fmtAgo(tG) : ''); }
   const box = $('#hs-geo'); if (box) { const sig = JSON.stringify(s.geo_info || {}) + '|' + (s.exit_geo || '') + '|' + JSON.stringify(s.ai_geo_info || {}) + '|' + (s.ai_exit_geo || '') + '|' + (s.ai_lock || '') + '|' + (s.ai_lock_ok ? 1 : 0); if (box.dataset.sig !== sig) { box.dataset.sig = sig; box.innerHTML = geoCardHtml(s, true); } }
 }
 function prioRowHtml(s) {
@@ -432,13 +434,13 @@ function renderTests(light) {
   const prioRow = prioRowHtml(s);
   el.innerHTML = `
   <div class="grid g-2">
-    <div class="card"><h2>AI 可用性验证 <span class="right"><span class="mut">${s.last_verify && Object.keys(s.last_verify).length ? '上次 ' + ago(s.last_test || 0) : ''}</span><button class="btn sm" data-act="verify" ${running ? '' : 'disabled'}>立即验证</button><button class="btn sm" data-act="tg-add" data-group="ai" title="添加验证目标">＋目标</button></span></h2>
+    <div class="card"><h2>AI 可用性验证 <span class="right"><span class="mut">${s.last_verify && Object.keys(s.last_verify).length ? '上次 ' + fmtAgo(s.last_test || 0) : ''}</span><button class="btn sm" data-act="verify" ${running ? '' : 'disabled'}>立即验证</button><button class="btn sm" data-act="tg-add" data-group="ai" title="添加验证目标">＋目标</button></span></h2>
       ${prioRow}
       <div class="geo-line">${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<span class="mut" title="节点优选 / 看门狗：Claude 出口地区被拒(region)才拉黑换节点；被 Cloudflare 挑战(challenge)只展示、不否决节点">地区判定已纳入节点优选</span></div>
       <div class="verify-grid">${verifyChips(s.last_verify, aiTargets, 'ai', prioRow ? aiTargets[0].name : null)}</div>
       ${Object.keys(s.bad || {}).length ? '<div class="mut" style="margin-top:6px;font-size:12px">黑名单 ' + Object.keys(s.bad).length + ' 个节点 <a href="#" data-act="clearbad">清除</a></div>' : ''}
     </div>
-    <div class="card global-card"><h2>外网通用站验证 <span class="right">${s.global_pinned ? '<span class="pill mute" title="' + esc(s.global_pinned) + '">' + esc(s.global_pinned) + '</span>' : ''}<span class="mut">${s.global_verify && Object.keys(s.global_verify).length ? '上次 ' + ago(s.watch_global_ok || 0) : ''}</span><button class="btn sm" data-act="verify-global" ${running ? '' : 'disabled'}>立即验证</button><button class="btn sm" data-act="tg-add" data-group="global" title="添加验证目标">＋目标</button></span></h2>
+    <div class="card global-card"><h2>外网通用站验证 <span class="right">${s.global_pinned ? '<span class="pill mute" title="' + esc(s.global_pinned) + '">' + esc(s.global_pinned) + '</span>' : ''}<span class="mut">${s.global_verify && Object.keys(s.global_verify).length ? '上次 ' + fmtAgo(s.watch_global_ok || 0) : ''}</span><button class="btn sm" data-act="verify-global" ${running ? '' : 'disabled'}>立即验证</button><button class="btn sm" data-act="tg-add" data-group="global" title="添加验证目标">＋目标</button></span></h2>
       <div class="verify-grid">${verifyChips(s.global_verify, UI_targets && UI_targets.global, 'global')}</div>
       ${Object.keys(s.bad_global || {}).length ? '<div class="mut" style="margin-top:6px;font-size:12px">外网黑名单 ' + Object.keys(s.bad_global).length + ' 个节点</div>' : ''}
     </div>
@@ -497,25 +499,25 @@ function renderHome(light) {
       <div class="herobar-node">
         <span class="dot ${running ? 'on' : ''}"></span>
         <div class="node" title="${esc(s.pinned || s.selected || '')}">${running ? esc(s.pinned || s.selected || '自动选择中…') : '未运行'}</div>
-        ${s.ai_lock ? '<span class="geo-tag" style="' + (s.ai_lock_ok ? '' : 'color:#e5484d;border-color:#e5484d') + '">' + (s.ai_lock_ok ? '已锁 ' : '⚠ 应锁 ') + esc(s.ai_lock_label || s.ai_lock) + '</span>' : ''}
+        ${s.ai_lock ? '<span class="geo-tag" style="' + (s.ai_lock_ok ? '' : 'color:var(--bad);border-color:var(--bad)') + '">' + (s.ai_lock_ok ? '已锁 ' : '⚠ 应锁 ') + esc(s.ai_lock_label || s.ai_lock) + '</span>' : ''}
       </div>
-      <div class="rate">
-        <div class="r"><b id="rate-down">0 B/s</b><span>下载 ↓</span></div>
-        <div class="r"><b id="rate-up">0 B/s</b><span>上传 ↑</span></div>
-      </div>
-    </div>
-    <div class="hero-bot">
-      <div class="sub">${running ? esc(nodeLine) + ' · ' + s.nodes_alive + '/' + s.nodes_total + ' 存活 · <span id="home-uptime">' + fmtDur(s.uptime) + '</span> · <span class="mono">' + esc(s.core_version || '—') + '</span>' : '点击「启动」：拉取订阅 → 测活 → AI 可用性优选 → 固定最佳节点'}</div>
       <div class="herobar-actions">
-      <div class="seg mini hero-mode" title="代理模式：规则=国内直连 + AI 域名走 AI 组 + 常用外网站走外网组，其余直连；全局=全部流量走 AI 组；直连=全部不走代理">${['rule', 'global', 'direct'].map(m => '<button data-act="mode" data-mode="' + m + '" class="' + (mode === m ? 'active' : '') + '">' + ({ rule: '规则', global: '全局', direct: '直连' }[m]) + '</button>').join('')}</div>
-      <button class="btn primary sm" data-act="start" ${running || s.busy ? 'style="display:none"' : ''}>▶ 启动</button>
-      <button class="btn sm" data-act="stop" ${running && !s.busy ? '' : 'style="display:none"'}>■ 停止</button>
-      <button class="btn sm" data-act="restart" ${s.busy ? 'disabled' : ''}>↻ 重启</button>
+        <div class="seg mini hero-mode" title="代理模式：规则=国内直连 + AI 域名走 AI 组 + 常用外网站走外网组，其余直连；全局=全部流量走 AI 组；直连=全部不走代理">${['rule', 'global', 'direct'].map(m => '<button data-act="mode" data-mode="' + m + '" class="' + (mode === m ? 'active' : '') + '">' + ({ rule: '规则', global: '全局', direct: '直连' }[m]) + '</button>').join('')}</div>
+        <button class="btn primary sm" data-act="start" ${running || s.busy ? 'style="display:none"' : ''}>▶ 启动</button>
+        <button class="btn danger sm" data-act="stop" ${running && !s.busy ? '' : 'style="display:none"'}>■ 停止</button>
+        <button class="btn sm" data-act="restart" ${s.busy ? 'disabled' : ''}>↻ 重启</button>
+      </div>
     </div>
+    <div class="hero-sub">${running ? esc(nodeLine) + ' · 存活 ' + s.nodes_alive + '/' + s.nodes_total : '点击「启动」：拉取订阅 → 测活 → AI 可用性优选 → 固定最佳节点'}</div>
+    <div class="kpi-row">
+      <div class="kpi"><b id="rate-down">0 B/s</b><span>下载 ↓</span></div>
+      <div class="kpi"><b id="rate-up">0 B/s</b><span>上传 ↑</span></div>
+      <div class="kpi"><b id="home-uptime">${fmtDur(s.uptime)}</b><span>运行时长</span></div>
+      <div class="kpi"><b title="${esc(s.core_version || '')}">${esc(s.core_version || '—')}</b><span>内核</span></div>
     </div>
     ${pickProgressHtml(s)}
     <div class="chart-head"><span id="chart-peak">峰值 —</span><span class="mut chart-legend">最近 2 分钟 · <i class="lg down"></i>下载 <i class="lg up"></i>上传</span></div>
-    <canvas class="chart" id="chart"></canvas>
+    <div class="chart-box"><canvas class="chart" id="chart"></canvas></div>
   </div>
 
   <div class="card hd-ext">
@@ -523,7 +525,7 @@ function renderHome(light) {
     <div class="ext-node" title="${esc(extName)}"><span class="dot ${running ? 'on' : ''}"></span><b>${esc(extName)}</b></div>
     <div class="ext-geo mut" title="${esc(extGeo)}">${esc(extGeo || '尚未探测到外网组出口')}</div>
     <div class="stats-block">
-      <div class="stats-h"><b>今日统计</b><span class="mut">${st.updated ? '更新于 ' + ago(st.updated) : ''}</span></div>
+      <div class="stats-h"><b>今日统计</b><span class="mut">${st.updated ? '更新于 ' + fmtAgo(st.updated) : ''}</span></div>
       ${alerts.length ? '<div class="alert-line">' + alerts.map(a => '⚠ ' + esc(a)).join('<br>') + '</div>' : ''}
       ${hasStats ? '<div class="stats-grid">' +
         '<span>存活</span><b>' + (st.alive_total != null ? st.alive_total + ' / ' + (st.nodes_total || '—') : '—') + '</b>' +
@@ -539,7 +541,7 @@ function renderHome(light) {
     ${webTestHtml(s)}
   </div>
 
-  <div class="card hd-ip"><h2>IP 信息 <span class="right"><span class="mut" id="hs-geo-time">${(s.ai_geo_time || s.geo_time) ? (s.ai_geo_time ? 'AI 出口更新于 ' : '更新于 ') + ago(s.ai_geo_time || s.geo_time) : ''}</span>${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<button class="btn sm" data-act="geo-refresh" title="只刷新出口 IP 归属，不跑节点验证、不换节点" ${running ? '' : 'disabled'}>刷新</button></span></h2>
+  <div class="card hd-ip"><h2>IP 信息 <span class="right"><span class="mut" id="hs-geo-time">${(s.ai_geo_time || s.geo_time) ? (s.ai_geo_time ? 'AI 出口更新于 ' : '更新于 ') + fmtAgo(s.ai_geo_time || s.geo_time) : ''}</span>${s.claude_region ? '<span class="pill ' + (s.claude_region === 'ok' ? 'on' : 'warn') + '" title="claude.ai 登录页探测结果">Claude ' + ({ ok: '可用', region: '地区被拒', challenge: '被 Cloudflare 拦截' }[s.claude_region] || esc(s.claude_region)) + '</span>' : ''}<button class="btn sm" data-act="geo-refresh" title="只刷新出口 IP 归属，不跑节点验证、不换节点" ${running ? '' : 'disabled'}>刷新</button></span></h2>
     <div id="hs-geo">${geoCardHtml(s, true)}</div>
   </div>
 
@@ -548,7 +550,7 @@ function renderHome(light) {
     <div class="toggle-row"><div class="t"><b>系统代理</b><span>${sp.enabled ? (sp.mine ? '已由 aiproxy 接管 → 127.0.0.1:' + s.port + '（国内仍按规则直连）' : '被其它软件占用：' + esc(sp.owner || sp.server || '') + '，未改动') : '关闭 · 浏览器 / 系统不走代理'}</span></div><button class="switch ${sp.enabled && sp.mine ? 'on' : ''}" data-act="sysproxy" data-on="${sp.enabled && sp.mine ? '0' : '1'}" title="开/关系统代理"></button></div>
     <div class="toggle-row"><div class="t"><b>TUN 模式</b><span>${s.tun && s.tun.active ? '网络层接管，全部应用免配置走代理' : (s.tun && s.tun.enabled ? '已开启，等待管理员内核加载' : '关闭。开启后浏览器 / Electron / Python 全自动走代理')}</span></div><button class="switch ${s.tun && s.tun.enabled ? 'on' : ''}" data-act="tun-toggle" data-on="${s.tun && s.tun.enabled ? '0' : '1'}" title="开/关 TUN 模式"></button>${s.tun && s.tun.enabled && !s.tun.active && !s.admin ? '<button class="btn sm" data-act="tun-elevate" title="弹出 UAC，以管理员身份重启控制台与内核">管理员重启</button>' : ''}</div>
     <div class="toggle-row"><div class="t"><b>开机自启</b><span>登录后静默启动内核与看门狗（不弹窗）</span></div><button class="switch ${s.autostart ? 'on' : ''}" data-act="autostart" data-on="${s.autostart ? '0' : '1'}"></button></div>
-    <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${fmtEvery(s.watch_interval)}验证节点，首次失败 ${s.watch_recheck || 20} 秒后复查，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? ago(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
+    <div class="toggle-row"><div class="t"><b>看门狗</b><span>每 ${fmtEvery(s.watch_interval)}验证节点，首次失败 ${s.watch_recheck || 20} 秒后复查，连续 2 次失败自动换</span></div><span class="pill ${s.watchdog_ok ? 'on' : 'warn'}">${s.watchdog_ok ? fmtAgo(s.watchdog_ok) + '通过' : (running ? '等待首轮' : '未运行')}</span></div>
     <div class="toggle-row"><div class="t"><b>熔断</b><span>内核日志里拨号连续失败时十几秒内切换节点，不等看门狗</span></div><button class="switch ${(s.breaker || {}).enabled ? 'on' : ''}" data-act="breaker" data-on="${(s.breaker || {}).enabled ? '0' : '1'}" title="开/关 熔断快速切换"></button><span class="pill ${(s.breaker || {}).trips ? 'on' : ''}" title="本次运行期间熔断切换次数">${(s.breaker || {}).trips ? '已切换 ' + s.breaker.trips + ' 次' : '未触发'}</span></div>
     <div class="toggle-row wide"><div class="t"><b>内核</b><span>${running ? '运行中 · 点击关闭内核' : '已停止 · 点击启动内核'}</span></div><button class="switch ${running ? 'on' : ''}" data-act="core" data-on="${running ? '0' : '1'}"></button></div>
     </div>
@@ -569,31 +571,54 @@ function renderHome(light) {
   </div>
 
   <div class="card hd-access"><h2>接入方式 <span class="right"><span class="mut">内核 ${esc(s.core_version || '—')} · ${esc(s.app_label || s.app_version || '—')} · Python ${esc((s.sys_info && s.sys_info.py) || '—')} · ${esc((s.sys_info && s.sys_info.os) || '—')}</span><button class="btn sm" data-act="nav" data-page="settings">更多</button></span></h2>
-    <div id="home-env" class="kv"><b>加载中…</b></div>
+    <div id="home-env" class="kv">${envSkeletonHtml()}</div>
   </div>
   </div>`;
   loadEnv();
   drawChart();
 }
 
-async function loadEnv() {
-  const el = $('#home-env'); if (!el) return;
-  if (!UI.env) {
-    if (UI._envLoading) return;
-    UI._envLoading = true;
-    try { UI.env = await api('/api/env'); } catch (e) { UI.env = null; } finally { UI._envLoading = false; }
-  }
-  const box = $('#home-env'); if (!box) return;
+/* 接入方式：骨架屏 → 成功内容 / 失败原因 + 重试；请求 8 秒超时，失败后 30 秒内不自动重试风暴 */
+function envSkeletonHtml() {
+  return '<div class="skel" aria-label="加载中"><i></i><i></i><i></i></div>';
+}
+function renderEnvBox(box) {
+  if (!box) return;
   const e = UI.env;
-  if (!e || !e.proxy) {
-    box.innerHTML = '<div class="env-err"><span class="mut">读取接入方式失败</span><button class="btn sm" data-act="env-retry">重试</button></div>';
+  if (e && e.proxy) {
+    const envStr = "$env:HTTP_PROXY='" + e.proxy + "'; $env:HTTPS_PROXY=$env:HTTP_PROXY";
+    const envHtml = envStr.split('; ').map(esc).join(';<br>');
+    box.innerHTML = `<b>HTTP(S)_PROXY</b><div><code class="copy" data-copy="${esc(envStr)}" title="点击复制">${envHtml}</code></div>
+      <b>SOCKS5</b><div><code class="copy" data-copy="${esc(e.socks)}" title="点击复制">${esc(e.socks)}</code></div>
+      <b>PAC</b><div><code class="copy" data-copy="${esc(e.pac)}" title="点击复制">${esc(e.pac)}</code></div>`;
     return;
   }
-  const envStr = "$env:HTTP_PROXY='" + e.proxy + "'; $env:HTTPS_PROXY=$env:HTTP_PROXY";
-  const envHtml = envStr.split('; ').map(esc).join(';<br>');
-  box.innerHTML = `<b>HTTP(S)_PROXY</b><div><code class="copy" data-copy="${esc(envStr)}" title="点击复制">${envHtml}</code></div>
-    <b>SOCKS5</b><div><code class="copy" data-copy="${esc(e.socks)}" title="点击复制">${esc(e.socks)}</code></div>
-    <b>PAC</b><div><code class="copy" data-copy="${esc(e.pac)}" title="点击复制">${esc(e.pac)}</code></div>`;
+  if (UI._envErr) {
+    box.innerHTML = '<div class="env-err"><span class="bad">读取接入方式失败：' + esc(UI._envErr) + '</span><button class="btn sm" data-act="env-retry">重试</button></div>';
+    return;
+  }
+  box.innerHTML = envSkeletonHtml();
+}
+async function loadEnv(force) {
+  if (UI.env) { renderEnvBox($('#home-env')); return; }
+  if (UI._envLoading) return;
+  if (!force && UI._envErr && Date.now() - (UI._envFailAt || 0) < 30000) { renderEnvBox($('#home-env')); return; }
+  UI._envLoading = true; UI._envErr = '';
+  renderEnvBox($('#home-env'));
+  let data = null, err = '';
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch('/api/env', { signal: ctl.signal });
+    clearTimeout(timer);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    data = await r.json();
+  } catch (e) {
+    err = e && e.name === 'AbortError' ? '请求超时（8 秒）' : (e && e.message ? e.message : String(e));
+  } finally { UI._envLoading = false; }
+  if (data && data.proxy) { UI.env = data; UI._envErr = ''; }
+  else { UI._envErr = err || '返回数据缺少 proxy 字段'; UI._envFailAt = Date.now(); }
+  renderEnvBox($('#home-env'));
 }
 
 /* ---------------------------------------------------------------- 流量图 */
@@ -616,9 +641,9 @@ function drawChart() {
   const pk = $('#chart-peak');
   // 没有任何流量点时不再画一条贴着 64 KB/s 下限的假曲线，改为明确的空态
   if (!data.length) {
-    if (pk) pk.textContent = '等待流量数据…';
+    if (pk) pk.textContent = '暂无流量';
     ctx.fillStyle = colMut; ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(running ? '正在接收流量数据…' : '内核未运行，无流量', W / 2, H / 2);
+    ctx.fillText('暂无流量', W / 2, H / 2);
     return;
   }
   const max = Math.max(1, ...data.map(p => Math.max(p.up || 0, p.down || 0)));
@@ -1036,7 +1061,18 @@ async function renderSettings(light) {
 const REGIONS = { HK: '🇭🇰 香港', MO: '🇲🇴 澳门', RU: '🇷🇺 俄罗斯' };
 async function renderEnvTable(el) {
   if (!el) return;
-  if (!UI.env) { try { UI.env = await api('/api/env'); } catch (e) { el.innerHTML = '<div class="mut">读取失败</div>'; return; } }
+  if (!UI.env) {
+    el.innerHTML = envSkeletonHtml();
+    let data = null, err = '';
+    try {
+      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 8000);
+      const r = await fetch('/api/env', { signal: ctl.signal }); clearTimeout(timer);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      data = await r.json();
+    } catch (e) { err = e && e.name === 'AbortError' ? '请求超时（8 秒）' : (e && e.message ? e.message : String(e)); }
+    if (!data || !data.proxy) { el.innerHTML = '<div class="env-err"><span class="bad">读取接入方式失败：' + esc(err || '返回数据缺少 proxy 字段') + '</span><button class="btn sm" data-act="set-env-retry">重试</button></div>'; return; }
+    UI.env = data;
+  }
   const e = UI.env;
   const psHtml = String(e.ps || '').split('; ').map(esc).join(';<br>');
   const cmdHtml = String(e.cmd || '').split(' && ').map(esc).join(' &amp;&amp;<br>');
@@ -1154,7 +1190,8 @@ document.addEventListener('click', async e => {
     await tick(); return;
   }
   if (act === 'copy') { UI.copy(d.copy, el); return; }
-  if (act === 'env-retry') { UI.env = null; loadEnv(); return; }
+  if (act === 'env-retry') { UI.env = null; UI._envErr = ''; loadEnv(true); return; }
+  if (act === 'set-env-retry') { UI.env = null; renderEnvTable($('#set-env')); return; }
   if (act === 'custom-toggle') { UI.customOpen = !UI.customOpen; renderCustom(); return; }
   if (act === 'core') { runJob(d.on === '1' ? 'start' : 'stop'); return; }
   if (['start', 'stop', 'restart', 'test', 'check', 'checkfull', 'reload', 'subupdate', 'verify', 'verify-global', 'clearbad', 'delayall'].includes(act)) {
