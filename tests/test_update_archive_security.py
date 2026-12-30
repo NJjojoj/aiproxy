@@ -125,17 +125,17 @@ class SafeExtractZipTests(unittest.TestCase):
         backup.mkdir()
         (backup / "app.py").write_text("old", encoding="utf-8")
         (self.root / "app.py").write_text("new", encoding="utf-8")
-        namespace = dict(_NAMESPACE, ROOT=str(self.root))
-        self.assertTrue(namespace["_rollback_update"](str(backup)))
+        _NAMESPACE["ROOT"] = str(self.root)
+        self.assertTrue(rollback_update(str(backup)))
         self.assertEqual((self.root / "app.py").read_text(encoding="utf-8"), "old")
 
     def test_rollback_reports_restore_failure(self):
         backup = Path(self.temp.name) / "backup"
         backup.mkdir()
         (backup / "app.py").write_text("old", encoding="utf-8")
-        namespace = dict(_NAMESPACE, ROOT=str(self.root))
+        _NAMESPACE["ROOT"] = str(self.root)
         with mock.patch("shutil.copy2", side_effect=PermissionError("locked")):
-            self.assertFalse(namespace["_rollback_update"](str(backup)))
+            self.assertFalse(rollback_update(str(backup)))
 
 
 
