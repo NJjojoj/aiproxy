@@ -13,11 +13,14 @@ runtime/
 __pycache__/
 *.py[cod]
 
-# 构建产物（当前版本的 zip 与 latest.json 由发布流程强制入库，旧版本不入库）
+# 构建产物（P0-1：zip 作为 GitHub Releases 附件发布，不入库；latest.json 入库供自更新）
 *.zip
 latest.json
 dist/
 _review_backup/
+
+# 订阅归档副本（P0-1：运行时从 clash-sub 仓库拉取到 run/subs/，仓库只留 subs/README.md）
+subs/*.yaml
 
 # 本地备份与归档（不入库）
 *.bak*
