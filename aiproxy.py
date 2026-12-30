@@ -5434,39 +5434,48 @@ def latest_release(force=False):
 
 
 def _rollback_update(bk, added_files=None, added_dirs=None):
-    """自更新回滚：恢复备份过的旧文件/目录，并删掉这次更新新增的文件与目录。
-    只恢复备份过的文件不够——新版新增的 web/、tools/ 文件会残留在盘上，和旧版程序混在一起。"""
+    """恢复更新前备份；任何恢复/清理失败均返回 False，禁止报告为完整回滚。"""
+    ok = True
     for f in UPDATE_FILES:
         src = os.path.join(bk, f)
         dst = os.path.join(ROOT, f)
         try:
             if os.path.exists(src):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copy2(src, dst)
             elif os.path.exists(dst):
-                os.remove(dst)          # 更新前没有这个文件（本次新增）→ 删掉
+                os.remove(dst)
         except Exception as e:
+            ok = False
             print('回滚恢复失败 %s：%s' % (f, e))
     for d in UPDATE_DIRS:
         src = os.path.join(bk, d)
         dst = os.path.join(ROOT, d)
         if os.path.exists(src):
-            shutil.rmtree(dst, ignore_errors=True)
             try:
+                if os.path.exists(dst):
+                    shutil.rmtree(dst)
                 shutil.copytree(src, dst)
             except Exception as e:
+                ok = False
                 print('回滚恢复目录失败 %s：%s' % (d, e))
     for p in (added_files or []):
         try:
             if os.path.exists(p):
                 os.remove(p)
         except Exception as e:
+            ok = False
             print('回滚删除新增文件失败 %s：%s' % (p, e))
     for p in sorted(added_dirs or [], key=len, reverse=True):
         try:
             if os.path.isdir(p):
-                shutil.rmtree(p, ignore_errors=True)
-        except Exception:
-            pass
+                shutil.rmtree(p)
+        except Exception as e:
+            ok = False
+            print('回滚删除新增目录失败 %s：%s' % (p, e))
+    if not ok:
+        print('警告：自动回滚未能完整恢复，请保留备份目录并检查文件权限。')
+    return ok
 
 
 def cmd_update(apply=False):
@@ -5575,7 +5584,8 @@ def cmd_update(apply=False):
                 _merge_tree(srcd, dstd)
     except Exception as e:
         print('复制新版文件失败，已回滚：%s' % e)
-        _rollback_update(bk, added_files, added_dirs)
+        if not _rollback_update(bk, added_files, added_dirs):
+            print('严重警告：自动回滚不完整，备份目录：%s' % bk)
         return False
     # 语法自检：新版编译不过就把旧版放回去
     out = subprocess.run([sys.executable, '-m', 'py_compile', os.path.join(ROOT, 'aiproxy.py')],
