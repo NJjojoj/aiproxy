@@ -22,7 +22,8 @@ os.makedirs(TMP, exist_ok=True)
 
 
 def _line(group, host, err='context deadline exceeded', rule='DomainSuffix/x.com', age=0.0):
-    ts = (datetime.datetime.now() - datetime.timedelta(seconds=age)).strftime('%Y-%m-%dT%H:%M:%S.%f') + ('+08:00' if age else '')
+    now = datetime.datetime.now(datetime.timezone.utc) if age else datetime.datetime.now()
+    ts = (now - datetime.timedelta(seconds=age)).strftime('%Y-%m-%dT%H:%M:%S.%f') + ('+00:00' if age else '')
     return ('time="%s" level=warning msg="[TCP] dial %s (match %s) '
             '127.0.0.1:54741 --> %s:443 error: %s"\n' % (ts, group, rule, host, err))
 
