@@ -5316,6 +5316,7 @@ def _safe_extract_zip(zf, destination, max_files=20000,
     if len(infos) > max_files:
         raise ValueError('更新包文件数量超过限制（最多 %d 个）' % max_files)
     total_size = 0
+    actual_total_size = 0
     for info in infos:
         name = info.filename
         if not name or '\x00' in name:
@@ -5353,10 +5354,9 @@ def _safe_extract_zip(zf, destination, max_files=20000,
                 if not chunk:
                     break
                 written += len(chunk)
-                total_size_actual = locals().get('_actual_total_size', 0) + len(chunk)
-                if written > max_file_size or total_size_actual > max_total_size:
+                actual_total_size += len(chunk)
+                if written > max_file_size or actual_total_size > max_total_size:
                     raise ValueError('更新包实际解压数据超过资源限制：%s' % name[:160])
-                _actual_total_size = total_size_actual
                 dst.write(chunk)
 
 def _copy_over(src, dst):
