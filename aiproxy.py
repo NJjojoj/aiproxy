@@ -567,7 +567,7 @@ def save_state():
 
 
 _opener_direct = None
-_opener_proxy = None
+_openers_proxy = {}
 def opener_direct():
     global _opener_direct
     if _opener_direct is None:
@@ -576,13 +576,14 @@ def opener_direct():
 
 
 def opener_proxy(port=None):
-    global _opener_proxy
     port = port or cfg()['port']
-    if _opener_proxy is None or _opener_proxy[0] != port:
+    op = _openers_proxy.get(port)
+    if op is None:
         px = 'http://127.0.0.1:%d' % port
-        _opener_proxy = (port, urllib.request.build_opener(
-            urllib.request.ProxyHandler({'http': px, 'https': px})))
-    return _opener_proxy[1]
+        op = urllib.request.build_opener(
+            urllib.request.ProxyHandler({'http': px, 'https': px}))
+        _openers_proxy[port] = op
+    return op
 
 
 PROBE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -3683,6 +3684,16 @@ def build_core_config():
          'interval': int(c.get('g_interval', 900)), 'tolerance': int(c.get('g_tolerance', 200)), 'lazy': True},
         {'name': GROUP_G_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True},
     ] + pool_groups
+    # 并发验证通道：4 个独立 select 组 + 4 个仅监听 127.0.0.1 的 mixed 端口，
+    # 优选时各通道自己选节点，不动 AI/PROXY 主组与固定节点。
+    for i in range(VERIFY_LANES):
+        groups.append({
+            'name': '%s%d' % (VERIFY_GROUP_PREFIX, i + 1), 'type': 'select', 'hidden': True,
+            'proxies': custom_names + ['DIRECT'], 'use': names,
+        })
+    listeners = [{'name': 'verify-%d' % (i + 1), 'type': 'mixed', 'port': p,
+                  'listen': '127.0.0.1', 'proxy': '%s%d' % (VERIFY_GROUP_PREFIX, i + 1)}
+                 for i, p in enumerate(verify_lane_ports()) if 0 < p < 65536]
     # Muse 专用 HK 组已取消（2026-12-27 晚，主人定）：订阅刷新后 HK 节点名全变、组成员悬空导致 Muse
     # 断连。2026-12-29 复测 HK 可用（muse.ai/api.muse.ai/applink.muse.ai/hatch.metaaivm.com/auth.meta.com
     # 与 US 一致），@MUSE 改走外网通用组（HK 优先、US 兜底），不再单独建 HK 组。
@@ -3723,6 +3734,7 @@ def build_core_config():
         'proxy-providers': providers,
         **({'proxies': customs} if customs else {}),
         'proxy-groups': groups,
+        **({'listeners': listeners} if listeners else {}),
         'rules': build_rules(),
     }
     # TUN 模式：网络层虚拟网卡接管，所有应用（浏览器 / Electron / Python / Node）免配置自动走代理。
@@ -3993,21 +4005,75 @@ def current_selection(group=None):
     return r.get('now', ''), r
 
 
-def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai', light=False):
+# ---------------------------------------------------------------- 优选进度（/api/status 展示）
+PICK_PROGRESS = {'stage': '', 'percent': 0, 'group': ''}
+_PICK_PROGRESS_LOCK = threading.Lock()
+
+
+def _pick_progress(stage, percent, group='', lo=0, hi=100):
+    try:
+        pct = int(round(lo + (hi - lo) * max(0.0, min(100.0, float(percent))) / 100.0))
+    except Exception:
+        pct = 0
+    pct = max(0, min(100, pct))
+    with _PICK_PROGRESS_LOCK:
+        PICK_PROGRESS['stage'] = stage or ''
+        PICK_PROGRESS['percent'] = pct if stage else 0
+        PICK_PROGRESS['group'] = group or ''
+
+
+def pick_progress_snapshot():
+    with _PICK_PROGRESS_LOCK:
+        return dict(PICK_PROGRESS)
+
+
+# ---------------------------------------------------------------- 并发验证通道（内核 listeners + VERIFY-i 选择组）
+# 不碰 AI/PROXY 主组与固定节点：每个通道有独立的选择组和监听端口，4 路同时 select_node → verify。
+VERIFY_LANES = 4
+VERIFY_GROUP_PREFIX = 'VERIFY-'
+VERIFY_PORT_OFFSET = 1000
+
+
+def verify_lane_ports():
+    try:
+        base = int(cfg().get('port') or 7898) + VERIFY_PORT_OFFSET
+    except Exception:
+        base = 7898 + VERIFY_PORT_OFFSET
+    return [base + i for i in range(VERIFY_LANES)]
+
+
+def verify_lanes():
+    """探测内核是否已加载并发验证监听器；可用返回 [(VERIFY-i, 端口), ...]，否则 []（回退串行）。"""
+    if not pid_alive(read_pid()):
+        return []
+    ports = [p for p in verify_lane_ports() if p <= 65535]
+    out = []
+    for i, port in enumerate(ports):
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.25):
+                out.append(('%s%d' % (VERIFY_GROUP_PREFIX, i + 1), port))
+        except Exception:
+            if i == 0:
+                return []       # 第一个通道没起：内核尚未加载验证监听器，直接走串行
+    return out
+
+
+def verify_via_proxy(indices=None, timeout=12, checks=None, group='ai', light=False, port=None):
     """通过本机代理端口访问各检查项；AI 组走 AI 组代理，global 组走外网组。
     checks 可传 [(name, url)] 或 [(name, url, core)]；缺省用 verify_targets(group)（config 自定义优先）。
     light=True 用于优选阶段的候选筛查（2026-12-25 加）：只跑判定必需的项——
     全部检查项一次并发、失败不串行补测、不探外网组出口归属、不跑 claude.ai 指纹重探；
-    AI 组仍探真实出口（地区锁判定要用）。完整验证留给最终入选节点。"""
+    AI 组仍探真实出口（地区锁判定要用）。完整验证留给最终入选节点。
+    port 指定并发验证通道端口（默认主代理端口）。"""
     checks = [(t[0], t[1]) for t in (checks if checks is not None else verify_targets(group))]
     idx = list(indices if indices is not None else range(len(checks)))
     results = {}
-    op = opener_proxy()
+    op = opener_proxy(port)
 
     def one(i):
         label, url = checks[i]
         results[label] = http_code(op, url, timeout)
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=max(1, min(len(idx), 12))) as ex:
         list(ex.map(one, idx))
     # 并发打同一节点容易把慢站（多跳重定向的站点）挤成 0；失败的项串行补测一次再下结论
     retry = [i for i in idx if results.get(checks[i][0], (0, 0))[0] == 0]
@@ -4105,22 +4171,29 @@ def _verify_cache_flush():
         pass
 
 
+_VERIFY_CACHE_LOCK = threading.Lock()
+
+
 def _verify_cached(group, name, fn):
     _verify_cache_load()
     key = (group, name)
-    hit = _VERIFY_CACHE.get(key)
-    if hit and time.time() - hit[0] < VERIFY_CACHE_TTL:
-        return hit[1], hit[2]
+    with _VERIFY_CACHE_LOCK:
+        hit = _VERIFY_CACHE.get(key)
+        if hit and time.time() - hit[0] < VERIFY_CACHE_TTL:
+            return hit[1], hit[2]
     ok, res = fn()
-    _VERIFY_CACHE[key] = (time.time(), ok, res)
-    _verify_cache_flush()
+    with _VERIFY_CACHE_LOCK:
+        _VERIFY_CACHE[key] = (time.time(), ok, res)
+        _verify_cache_flush()
     return ok, res
 
 
-def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
+def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30, progress_lo=0, progress_hi=100):
     """延迟排序 → 真实端点验证（≥3/4 有回包）→ 对通过的前几个测吞吐 → 固定最快且可用的 → 全量复验。
-    按延迟顺序最多验 scan 个节点（免费节点名字写的地区常和真实出口不符，只验前几个会全军覆没）。"""
+    候选按地区偏好 + 历史存活连击排序（住宅出口仍优先），最多验 scan 个节点；
+    有并发验证通道时 4 路同时验证（独立选择组/端口，不碰 AI 主组与固定节点）。"""
     st = state()
+    _pick_progress('测延迟', 0, 'AI 组', progress_lo, progress_hi)
     checks_ai = verify_targets('ai')
     cidx_ai = core_indices('ai', checks_ai)
     nodes = test_all_delays()
@@ -4166,36 +4239,50 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         alive = ready
     if verbose:
         print('节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
-    cand = alive[:max(top, scan)]
+    prefer = global_region_prefer()
+    streak = st.get('alive_streak') if isinstance(st.get('alive_streak'), dict) else {}
+    cand = sorted(alive, key=lambda n: (
+        (not node_is_residential(n['name'])) if lock else False,
+        _region_rank(n['name'], prefer) if prefer else 0,
+        -int(streak.get(n['name']) or 0)))
     if lock:
-        cand = alive[:]          # 地区锁下候选本来就少，全验一遍，别被 top/scan 截断
         # 住宅出口优先验、优先入选：Capy 等服务除国别还看数据中心 IP，机房 US 节点 loc=US 也会被拒。
-        # 排序只把住宅提到前面，不动延迟次序；住宅节点全都验不过时自然落到机房节点（兜底不变）。
+        # 住宅节点排在前面；同类型内按地区偏好 → 历史存活连击 → 延迟排序；仍受 scan 上限约束。
         res_first = [n for n in cand if node_is_residential(n['name'])]
-        if res_first:
-            cand = res_first + [n for n in cand if not node_is_residential(n['name'])]
-            if verbose:
-                print('住宅出口节点 %d 个，优先验证（其余 %d 个排后）' % (len(res_first), len(cand) - len(res_first)))
+        if res_first and verbose:
+            print('住宅出口节点 %d 个，优先验证（其余 %d 个排后）' % (len(res_first), len(cand) - len(res_first)))
+    cand = cand[:max(top, scan)]
     if not cand:
         if verbose:
             print('没有存活节点。')
         return None
+    _pick_progress('验端点', 20, 'AI 组', progress_lo, progress_hi)
+    lanes = verify_lanes() or [None]
+    if verbose and lanes[0] is not None:
+        print('真实端点验证并发：%d 路（%s）' % (len(lanes), '、'.join(l[0] for l in lanes)))
     passed = []
     verified = 0
-    for n in cand:
-        if verified >= scan:
-            break
-        verified += 1
-        select_node(n['name'])
+    limit = max(1, min(len(cand), scan))
+
+    def _verify_one(n, lane):
+        lane_group, lane_port = lane if lane else (None, None)
+        if lane:
+            select_node(n['name'], lane_group)
+        else:
+            select_node(n['name'])
 
         def _do_verify():
-            r = verify_via_proxy(cidx_ai, timeout=8, checks=checks_ai, light=True)
+            if lane:
+                r = verify_via_proxy(cidx_ai, timeout=8, checks=checks_ai, light=True, port=lane_port)
+            else:
+                r = verify_via_proxy(cidx_ai, timeout=8, checks=checks_ai, light=True)
             if node_ok_for_ai(r, checks_ai):
                 # light 路径省掉 claude.ai 指纹重探，但 AI 组的 Claude 地区否决不能省：
                 # 候选过了 core 后再探一次，地区被拒的节点照旧否决（challenge 不否决，见 node_ok_for_ai）。
                 for t in checks_ai:
                     if 'claude.ai' in t[1]:
-                        cst, cnote, ccode, cms = anthropic_probe(opener_proxy(), 8)
+                        op = opener_proxy(lane_port) if lane else opener_proxy()
+                        cst, cnote, ccode, cms = anthropic_probe(op, 8)
                         r['_claude'], r['_claude_note'] = cst, cnote
                         if ccode:
                             r[t[0]] = (ccode, cms)
@@ -4205,8 +4292,9 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         if ok and '_claude' not in res and any('claude.ai' in t[1] for t in checks_ai):
             # 兼容旧缓存（light 路径早期版本未探 claude）：重验一次，地区被拒仍否决
             ok, res = _do_verify()
-            _VERIFY_CACHE[('ai', n['name'])] = (time.time(), ok, res)
-            _verify_cache_flush()
+            with _VERIFY_CACHE_LOCK:
+                _VERIFY_CACHE[('ai', n['name'])] = (time.time(), ok, res)
+                _verify_cache_flush()
         gi = res.get('_ai_geo_info') or {}
         exit_cc, exit_loc = exit_codes(gi)
         exit_res = exit_residential(gi)
@@ -4218,48 +4306,72 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
             if lock_mismatch(gi, lock):
                 reject = '与地区锁 %s 不符' % lock
                 ok = False
-        line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
-        line += '  '.join('%s=%s' % (checks_ai[i][0].split(' ')[0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai)
-        if res.get('_claude') in ('region', 'challenge'):
-            line += '  ← Claude %s' % (res.get('_claude_note') or res.get('_claude'))
-        if lock:
-            parts = []
-            if exit_cc:
-                parts.append(geo_region_text(exit_cc))
-            if exit_loc and exit_loc != exit_cc:
-                parts.append('CF %s' % exit_loc)
-            city = gi.get('city') or ''
-            if city:
-                parts.append(city + '（CF 边缘）' if exit_cf_edge(gi) else city)
-            # ASN 决定这个出口「是谁家的」：Cloudflare(AS13335) 是 WARP 落地，
-            # Oracle/AWS/等是机房直出，住宅 ISP 才算家宽。只看城市分不出这些差别。
-            asn = str(gi.get('as') or gi.get('asname') or gi.get('isp') or '').strip()
-            if asn:
-                parts.append(asn[:28])
-            if exit_res is not None:
-                parts.append('住宅' if exit_res else '机房')
-            ip = gi.get('query') or ''
-            if ip:
-                parts.append(ip)
-            if reject:
-                parts.append(reject)      # 2026-12-25：否决原因并入出口行，原来重复打印两段「出口 …」
-            line += '  ← 出口 %s' % (' · '.join(parts) if parts else '未知')
-        if verbose:
-            print(line)
-        if ok:
-            n['verify'] = {k: list(v) for k, v in res.items()}
-            n['exit_cc'] = exit_cc or exit_loc
-            n['res_exit'] = exit_res
-            passed.append(n)
-            st['bad'].pop(n['name'], None)
-            if len(passed) >= want:
+        return ok, res, exit_cc, exit_loc, exit_res, reject
+
+    stop = False
+    for start in range(0, limit, len(lanes)):
+        if stop or verified >= scan:
+            break
+        batch = []
+        for j, n in enumerate(cand[start:start + len(lanes)]):
+            if verified + len(batch) >= scan:
                 break
+            batch.append((n, lanes[j]))
+        if not batch:
+            break
+        if len(batch) == 1:
+            outs = [_verify_one(batch[0][0], batch[0][1])]
         else:
-            # 出口地区不符也进黑名单：这类节点名字写着 US、真实出口却是 SG/DE/ID/NL，
-            # 延迟往往最低（实测 411 只有 73ms，排在候选第一位），不封就每轮优选都要先把它验一遍再否决。
-            # 2026-12-25 实测 7 个候选里 3 个是这种。BAD_TTL(30 分钟) 到期自动释放，不会永久封杀。
-            st['bad'][n['name']] = int(time.time())
-            save_state()
+            with ThreadPoolExecutor(max_workers=len(batch)) as ex:
+                futs = [ex.submit(_verify_one, n, lane) for n, lane in batch]
+                outs = [f.result() for f in futs]
+        for (n, _lane), (ok, res, exit_cc, exit_loc, exit_res, reject) in zip(batch, outs):
+            verified += 1
+            gi = res.get('_ai_geo_info') or {}
+            line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
+            line += '  '.join('%s=%s' % (checks_ai[i][0].split(' ')[0], res.get(checks_ai[i][0], (0, 0))[0]) for i in cidx_ai)
+            if res.get('_claude') in ('region', 'challenge'):
+                line += '  ← Claude %s' % (res.get('_claude_note') or res.get('_claude'))
+            if lock:
+                parts = []
+                if exit_cc:
+                    parts.append(geo_region_text(exit_cc))
+                if exit_loc and exit_loc != exit_cc:
+                    parts.append('CF %s' % exit_loc)
+                city = gi.get('city') or ''
+                if city:
+                    parts.append(city + '（CF 边缘）' if exit_cf_edge(gi) else city)
+                # ASN 决定这个出口「是谁家的」：Cloudflare(AS13335) 是 WARP 落地，
+                # Oracle/AWS/等是机房直出，住宅 ISP 才算家宽。只看城市分不出这些差别。
+                asn = str(gi.get('as') or gi.get('asname') or gi.get('isp') or '').strip()
+                if asn:
+                    parts.append(asn[:28])
+                if exit_res is not None:
+                    parts.append('住宅' if exit_res else '机房')
+                ip = gi.get('query') or ''
+                if ip:
+                    parts.append(ip)
+                if reject:
+                    parts.append(reject)      # 2026-12-25：否决原因并入出口行，原来重复打印两段「出口 …」
+                line += '  ← 出口 %s' % (' · '.join(parts) if parts else '未知')
+            if verbose:
+                print(line)
+            if ok:
+                n['verify'] = {k: list(v) for k, v in res.items()}
+                n['exit_cc'] = exit_cc or exit_loc
+                n['res_exit'] = exit_res
+                passed.append(n)
+                st['bad'].pop(n['name'], None)
+                if len(passed) >= want:
+                    stop = True
+                    break
+            else:
+                # 出口地区不符也进黑名单：这类节点名字写着 US、真实出口却是 SG/DE/ID/NL，
+                # 延迟往往最低（实测 411 只有 73ms，排在候选第一位），不封就每轮优选都要先把它验一遍再否决。
+                # 2026-12-25 实测 7 个候选里 3 个是这种。BAD_TTL(30 分钟) 到期自动释放，不会永久封杀。
+                st['bad'][n['name']] = int(time.time())
+                save_state()
+        _pick_progress('验端点', 20 + 60.0 * min(verified, limit) / limit, 'AI 组', progress_lo, progress_hi)
     stats_record(ai_core_pass=len(passed), ai_verified=verified)
     if not passed:
         # 退回自动选择
@@ -4273,17 +4385,38 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
         return None
     chosen = passed[0]
     if by_speed and len(passed) > 1:
-        for n in passed[:4]:
-            select_node(n['name'])
-            _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
-            if verbose:
-                print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
+        _pick_progress('测吞吐', 82, 'AI 组', progress_lo, progress_hi)
+        speed_n = min(3, len(passed))
+        lanes_s = verify_lanes()
+        if lanes_s:
+            speed_batch = [(n, lanes_s[i]) for i, n in enumerate(passed[:min(speed_n, len(lanes_s))])]
+
+            def _speed_one(n, lane):
+                select_node(n['name'], lane[0])
+                _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10, port=lane[1])
+                return n
+            with ThreadPoolExecutor(max_workers=len(speed_batch)) as ex:
+                futs = [ex.submit(_speed_one, n, lane) for n, lane in speed_batch]
+                for f in futs:
+                    f.result()
+            for n in passed[:speed_n]:
+                if verbose:
+                    print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n.get('kbps', 0)))
+        else:
+            for si, n in enumerate(passed[:speed_n]):
+                select_node(n['name'])
+                _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
+                if verbose:
+                    print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
+                _pick_progress('测吞吐', 82 + 10.0 * (si + 1) / speed_n, 'AI 组', progress_lo, progress_hi)
+        _pick_progress('测吞吐', 92, 'AI 组', progress_lo, progress_hi)
         # 住宅出口排在机房出口前面：Capy 一类服务拒数据中心 IP，loc=US 的机房节点再快也用不了。
         # 同一类型内仍按吞吐→延迟排，行为与原来一致（不锁地区时 res_exit 恒为 None，排序完全不变）。
-        passed.sort(key=lambda x: (x.get('res_exit') is not True, -x['kbps'], x['delay']))
+        passed.sort(key=lambda x: (x.get('res_exit') is not True, -x.get('kbps', 0), x['delay']))
         chosen = passed[0]
         select_node(chosen['name'])
     # 最终节点全量复验（6 个端点），结果进 status / 控制台
+    _pick_progress('全量复验', 94, 'AI 组', progress_lo, progress_hi)
     full = verify_via_proxy(None, timeout=10)
     st['last_verify'] = verify_public(full)
     st['claude_region'] = full.get('_claude', '')
@@ -4292,6 +4425,7 @@ def pick_best(top=6, verbose=True, by_speed=True, want=4, scan=30):
     st['pinned'] = chosen['name']
     st['backup'] = [n['name'] for n in passed[1:4]]   # passed 已按住宅优先重排，备用节点同样住宅优先
     save_state()
+    _pick_progress('全量复验', 100, 'AI 组', progress_lo, progress_hi)
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:4] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
         print('已固定节点：%s（%dms%s）%s  共验证 %d 个' % (chosen['name'], chosen['delay'],
@@ -4325,9 +4459,10 @@ def sens_ok(code):
     return 200 <= c < 400
 
 
-def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
-    """外网组优选：不挑地区（香港节点也能看 YouTube / Google 搜索），四项通用站 ≥3 有回包即可，对通过的前几个测吞吐选最快。"""
+def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12, progress_lo=0, progress_hi=100):
+    """外网组优选：不挑地区（香港节点也能看 YouTube / Google 搜索），四项通用站 ≥3 有回包即可，对通过的前 3 个测吞吐选最快。"""
     st = state()
+    _pick_progress('测延迟', 0, '外网组', progress_lo, progress_hi)
     checks_g = verify_targets('global')
     cidx_g = core_indices('global', checks_g)
     nodes = test_all_delays(group=GROUP_G_AUTO)
@@ -4349,50 +4484,85 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
         print('外网组节点延迟测试完成：%d 个总数，%d 个存活' % (len(nodes), len(alive)))
     # 2026-12-25：地区偏好（config.global_region_prefer，默认 HK/TW/JP/SG/US，HK 优先、US 兜底）——
     # 偏好地区的存活节点按偏好顺序排前优先验证，其余地区排后兜底；只改顺序，不否决。
+    # 同一地区内按历史存活连击（alive_streak_global）→ 延迟排序，最多验前 scan 个（≤30）。
     prefer = global_region_prefer()
-    if prefer and alive:
-        pref = [n for n in alive if _region_rank(n['name'], prefer) < len(prefer)]
-        if pref:
-            pref.sort(key=lambda n: (_region_rank(n['name'], prefer), n['delay'] or 99999))
-            alive = pref + [n for n in alive if n not in pref]
-            if verbose:
-                print('外网组地区偏好：%s，优先验证 %d 个（其余 %d 个排后）'
-                      % ('/'.join(prefer), len(pref), len(alive) - len(pref)))
+    streak_g = st.get('alive_streak_global') if isinstance(st.get('alive_streak_global'), dict) else {}
+    if alive:
+        alive = sorted(alive, key=lambda n: (
+            _region_rank(n['name'], prefer) if prefer else 0,
+            -int(streak_g.get(n['name']) or 0)))
+        pref_n = sum(1 for n in alive if prefer and _region_rank(n['name'], prefer) < len(prefer))
+        if prefer and pref_n and verbose:
+            print('外网组地区偏好：%s，优先验证 %d 个（其余 %d 个排后）'
+                  % ('/'.join(prefer), pref_n, len(alive) - pref_n))
     cand = alive[:max(top, scan)]
     if not cand:
         if verbose:
             print('没有存活节点。')
         return None
+    _pick_progress('验端点', 20, '外网组', progress_lo, progress_hi)
+    lanes = verify_lanes() or [None]
+    if verbose and lanes[0] is not None:
+        print('外网组真实端点验证并发：%d 路（%s）' % (len(lanes), '、'.join(l[0] for l in lanes)))
     sens_idx = [i for i in range(len(checks_g)) if i not in cidx_g]
     passed = []
     verified = 0
-    for n in cand:
-        if verified >= scan:
-            break
-        verified += 1
-        select_node(n['name'], GROUP_G)
+    limit = max(1, min(len(cand), scan))
+
+    def _verify_one_g(n, lane):
+        lane_group, lane_port = lane if lane else (None, None)
+        if lane:
+            select_node(n['name'], lane_group)
+        else:
+            select_node(n['name'], GROUP_G)
 
         def _do_verify_g():
             # 全部目标都跑（core + IP 敏感站），敏感站通过项用于入选排序
-            r = verify_via_proxy(list(range(len(checks_g))), timeout=10, checks=checks_g, group='global', light=True)
+            if lane:
+                r = verify_via_proxy(list(range(len(checks_g))), timeout=10, checks=checks_g, group='global', light=True, port=lane_port)
+            else:
+                r = verify_via_proxy(list(range(len(checks_g))), timeout=10, checks=checks_g, group='global', light=True)
             return node_ok_for_global(r, checks_g), r
         ok, res = _verify_cached('global', n['name'], _do_verify_g)
         n['sens'] = sum(1 for i in sens_idx if sens_ok(res.get(checks_g[i][0], (0, 0))[0]))
-        line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
-        line += '  '.join('%s=%s' % (checks_g[i][0].split(' ')[0], res.get(checks_g[i][0], (0, 0))[0]) for i in cidx_g)
-        if sens_idx:
-            line += '  敏感站 %d/%d' % (n['sens'], len(sens_idx))
-        if verbose:
-            print(line)
-        if ok:
-            n['verify'] = {k: list(v) for k, v in res.items()}
-            passed.append(n)
-            st.setdefault('bad_global', {}).pop(n['name'], None)
-            if len(passed) >= want:
+        return ok, res
+
+    stop = False
+    for start in range(0, limit, len(lanes)):
+        if stop or verified >= scan:
+            break
+        batch = []
+        for j, n in enumerate(cand[start:start + len(lanes)]):
+            if verified + len(batch) >= scan:
                 break
+            batch.append((n, lanes[j]))
+        if not batch:
+            break
+        if len(batch) == 1:
+            outs = [_verify_one_g(batch[0][0], batch[0][1])]
         else:
-            st.setdefault('bad_global', {})[n['name']] = int(time.time())
-        save_state()
+            with ThreadPoolExecutor(max_workers=len(batch)) as ex:
+                futs = [ex.submit(_verify_one_g, n, lane) for n, lane in batch]
+                outs = [f.result() for f in futs]
+        for (n, _lane), (ok, res) in zip(batch, outs):
+            verified += 1
+            line = '  %s %-36s %4dms  ' % ('✓' if ok else '✗', n['name'][:36], n['delay'])
+            line += '  '.join('%s=%s' % (checks_g[i][0].split(' ')[0], res.get(checks_g[i][0], (0, 0))[0]) for i in cidx_g)
+            if sens_idx:
+                line += '  敏感站 %d/%d' % (n['sens'], len(sens_idx))
+            if verbose:
+                print(line)
+            if ok:
+                n['verify'] = {k: list(v) for k, v in res.items()}
+                passed.append(n)
+                st.setdefault('bad_global', {}).pop(n['name'], None)
+                if len(passed) >= want:
+                    stop = True
+                    break
+            else:
+                st.setdefault('bad_global', {})[n['name']] = int(time.time())
+            save_state()
+        _pick_progress('验端点', 20 + 60.0 * min(verified, limit) / limit, '外网组', progress_lo, progress_hi)
     stats_record(global_sens_pass=sum(1 for n in passed if n.get('sens', 0) >= max(1, len(sens_idx) - 1)),
                  global_sens_total=len(passed), global_verified=verified)
     if not passed:
@@ -4405,14 +4575,34 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
         return None
     chosen = passed[0]
     if by_speed and len(passed) > 1:
-        for n in passed[:3]:
-            select_node(n['name'], GROUP_G)
-            _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
-            if verbose:
-                print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
+        _pick_progress('测吞吐', 82, '外网组', progress_lo, progress_hi)
+        speed_n = min(3, len(passed))
+        lanes_s = verify_lanes()
+        if lanes_s:
+            speed_batch = [(n, lanes_s[i]) for i, n in enumerate(passed[:min(speed_n, len(lanes_s))])]
+
+            def _speed_one_g(n, lane):
+                select_node(n['name'], lane[0])
+                _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10, port=lane[1])
+                return n
+            with ThreadPoolExecutor(max_workers=len(speed_batch)) as ex:
+                futs = [ex.submit(_speed_one_g, n, lane) for n, lane in speed_batch]
+                for f in futs:
+                    f.result()
+            for n in passed[:speed_n]:
+                if verbose:
+                    print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n.get('kbps', 0)))
+        else:
+            for si, n in enumerate(passed[:speed_n]):
+                select_node(n['name'], GROUP_G)
+                _, n['kbps'], _ = speed_via_proxy(speed_target(), max_bytes=1_500_000, timeout=10)
+                if verbose:
+                    print('  吞吐 %-36s %5d KB/s' % (n['name'][:36], n['kbps']))
+                _pick_progress('测吞吐', 82 + 10.0 * (si + 1) / speed_n, '外网组', progress_lo, progress_hi)
+        _pick_progress('测吞吐', 92, '外网组', progress_lo, progress_hi)
         # 偏好地区顺序优先（HK → TW → JP → SG → US）→ IP 敏感站通过项多优先 → 吞吐 → 延迟
         passed.sort(key=lambda x: (_region_rank(x['name'], prefer) if prefer else 0,
-                                   -x.get('sens', 0), -x['kbps'], x['delay']))
+                                   -x.get('sens', 0), -x.get('kbps', 0), x['delay']))
         chosen = passed[0]
     select_node(chosen['name'], GROUP_G)
     st['global_pinned'] = chosen['name']
@@ -4421,6 +4611,7 @@ def pick_global(top=8, verbose=True, by_speed=True, want=3, scan=12):
     if chosen.get('verify'):
         st['global_verify'] = verify_public(chosen['verify'])
     save_state()
+    _pick_progress('全量复验', 100, '外网组', progress_lo, progress_hi)
     if verbose:
         extra = ('  备用：%s' % '、'.join('%s(%dKB/s)' % (b['name'][:18], b['kbps']) for b in passed[1:3] if 'kbps' in b)) if by_speed and len(passed) > 1 else ''
         print('外网组已固定节点：%s（%dms%s）%s  共验证 %d 个' % (chosen['name'], chosen['delay'],
@@ -4619,22 +4810,26 @@ def cmd_test(top=6, do_global=True):
         return False
     print('全节点测速（≤8 并发，超时 5s）...')
     t0 = time.time()
-    chosen = pick_best(top=top)
-    if do_global:
-        print('外网组优选...')
-        pick_global()
-        # 自动清理：这轮全量测速新剔除的失效节点，热重载一次让内核不再加载它们（不重选，保留固定节点）
-        try:
-            st = state()
-            if st.get('dead_prune_pending'):
-                st['dead_prune_pending'] = False
-                save_state()
-                print('[自动清理] 热重载配置，剔除失效节点…')
-                cmd_reload(pick=False)
-        except Exception as e:
-            print('[自动清理] 热重载失败（忽略）：%s' % e)
-    print('用时 %.0fs' % (time.time() - t0))
-    return chosen is not None
+    try:
+        _pick_progress('测延迟', 0, 'AI 组')
+        chosen = pick_best(top=top, progress_lo=0, progress_hi=65 if do_global else 100)
+        if do_global:
+            print('外网组优选...')
+            pick_global(progress_lo=65, progress_hi=100)
+            # 自动清理：这轮全量测速新剔除的失效节点，热重载一次让内核不再加载它们（不重选，保留固定节点）
+            try:
+                st = state()
+                if st.get('dead_prune_pending'):
+                    st['dead_prune_pending'] = False
+                    save_state()
+                    print('[自动清理] 热重载配置，剔除失效节点…')
+                    cmd_reload(pick=False)
+            except Exception as e:
+                print('[自动清理] 热重载失败（忽略）：%s' % e)
+        print('用时 %.0fs' % (time.time() - t0))
+        return chosen is not None
+    finally:
+        _pick_progress('', 0)
 
 
 def cmd_nodes(filter_alive=False, limit=200):
@@ -4720,16 +4915,19 @@ def _probe_matrix(items, opener, timeout=8, want_chain=False):
     return out
 
 
-def speed_via_proxy(url, max_bytes=3_000_000, timeout=20):
+def speed_via_proxy(url, max_bytes=3_000_000, timeout=20, port=None):
     """经代理读最多 max_bytes，返回 (字节, KB/s, 毫秒)。"""
     t0 = time.time()
     # 测速要数「实际搬了多少字节」，所以去掉 Accept-Encoding：带 gzip 时数到的是压缩后字节，和原始吞吐对不上
     hdr = {k: v for k, v in PROBE_HDR.items() if k != 'Accept-Encoding'}
     try:
         req = urllib.request.Request(url, headers=hdr)
-        with opener_proxy().open(req, timeout=timeout) as r:
+        deadline = t0 + timeout
+        with opener_proxy(port).open(req, timeout=timeout) as r:
             n = 0
             while n < max_bytes:
+                if time.time() >= deadline:
+                    break
                 b = r.read(65536)
                 if not b:
                     break
@@ -5071,6 +5269,7 @@ def run_job(op, fn):
             j['done'] = True
             j['t1'] = time.time()
             _free()
+            _pick_progress('', 0)
             # 2026-12-23 修：test 作业的 finally 里 save_state() 若写盘失败（权限/占用），
             # testing 会残留 True，面板一直显示「测速中」、再点测速被挡。这里兜底清一次，
             # 保证作业结束必清，不受 _test 内部写盘成败影响。
@@ -5108,6 +5307,8 @@ def groups_payload():
     r = api('GET', '/proxies', timeout=10)
     out = []
     for name, p in (r.get('proxies') or {}).items():
+        if name.startswith(VERIFY_GROUP_PREFIX):
+            continue        # 并发验证用的内部选择组，不在代理页展示
         if p.get('type') in GROUP_TYPES:
             out.append({'name': name, 'type': p.get('type', ''), 'now': p.get('now', ''), 'all': p.get('all') or []})
     out.sort(key=lambda g: ({GROUP: 0, GROUP_AUTO: 1, GROUP_FB: 2, GROUP_G: 3, GROUP_G_AUTO: 4, GROUP_G_FB: 5}.get(g['name'], 9), g['name']))
@@ -5250,6 +5451,7 @@ def status_payload(fresh=False):
         'exit_geo': st.get('exit_geo', ''),
         'ai_geo_info': st.get('ai_geo_info') or {}, 'ai_geo_time': st.get('ai_geo_time', 0), 'ai_exit_geo': st.get('ai_exit_geo', ''), 'ai_geo_node': st.get('ai_geo_node', ''),
         'testing': bool(st.get('testing')), 'last_test': st.get('last_test', 0),
+        'pick_progress': pick_progress_snapshot(),
         'mode': mode, 'busy': BUSY['op'], 'uptime': uptime,
         'sysproxy': {'enabled': en, 'server': sv, 'owner': owner, 'mine': sv == mine, 'recorded': st.get('sysproxy') or 'off'},
         'tun': {'enabled': bool(c.get('tun_enabled')), 'stack': c.get('tun_stack') or 'system',
@@ -6094,6 +6296,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         st['testing'] = False
                         st['last_test'] = int(time.time())
                         save_state()
+                        _pick_progress('', 0)
                 jid = run_job('test', _test)
                 self._json({'started': bool(jid), 'job': jid, 'busy': BUSY['op']})
             elif p == '/api/update':
