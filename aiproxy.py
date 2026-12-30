@@ -5447,6 +5447,11 @@ def latest_release(force=False):
 
 def _rollback_update(bk, added_files=None, added_dirs=None):
     """恢复更新前备份；任何恢复/清理失败均返回 False，禁止报告为完整回滚。"""
+    def _log(message):
+        try:
+            print(message)
+        except Exception:
+            pass  # 控制台编码异常不能中断回滚流程
     ok = True
     for f in UPDATE_FILES:
         src = os.path.join(bk, f)
@@ -5459,7 +5464,7 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
                 os.remove(dst)
         except Exception as e:
             ok = False
-            print('回滚恢复失败 %s：%s' % (f, e))
+            _log('回滚恢复失败 %s：%s' % (f, e))
     for d in UPDATE_DIRS:
         src = os.path.join(bk, d)
         dst = os.path.join(ROOT, d)
@@ -5470,23 +5475,23 @@ def _rollback_update(bk, added_files=None, added_dirs=None):
                 shutil.copytree(src, dst)
             except Exception as e:
                 ok = False
-                print('回滚恢复目录失败 %s：%s' % (d, e))
+                _log('回滚恢复目录失败 %s：%s' % (d, e))
     for p in (added_files or []):
         try:
             if os.path.exists(p):
                 os.remove(p)
         except Exception as e:
             ok = False
-            print('回滚删除新增文件失败 %s：%s' % (p, e))
+            _log('回滚删除新增文件失败 %s：%s' % (p, e))
     for p in sorted(added_dirs or [], key=len, reverse=True):
         try:
             if os.path.isdir(p):
                 shutil.rmtree(p)
         except Exception as e:
             ok = False
-            print('回滚删除新增目录失败 %s：%s' % (p, e))
+            _log('回滚删除新增目录失败 %s：%s' % (p, e))
     if not ok:
-        print('警告：自动回滚未能完整恢复，请保留备份目录并检查文件权限。')
+        _log('警告：自动回滚未能完整恢复，请保留备份目录并检查文件权限。')
     return ok
 
 
