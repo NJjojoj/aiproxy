@@ -4,6 +4,7 @@
 只从 aiproxy.py 的 AST 取出纯函数，避免导入主程序时初始化代理服务或修改用户配置。
 """
 import ast
+import io
 import os
 import shutil
 import tempfile
@@ -45,6 +46,15 @@ class FakeZip:
 
     def open(self, *_args):
         raise AssertionError("资源限制应在读取文件内容前触发")
+
+
+class FakeZipWithPayload(FakeZip):
+    def __init__(self, info, payload):
+        super().__init__([info])
+        self.payload = payload
+
+    def open(self, *_args):
+        return io.BytesIO(self.payload)
 
 
 class SafeExtractZipTests(unittest.TestCase):
@@ -119,6 +129,13 @@ class SafeExtractZipTests(unittest.TestCase):
         zf = FakeZip([FakeZipInfo("a.bin", 6), FakeZipInfo("b.bin", 6)])
         with self.assertRaises(ValueError):
             safe_extract(zf, str(self.root), max_total_size=10)
+
+
+    def test_enforces_limit_against_actual_stream_not_only_zip_metadata(self):
+        info = FakeZipInfo("lying-size.bin", 1)
+        zf = FakeZipWithPayload(info, b"x" * 32)
+        with self.assertRaises(ValueError):
+            safe_extract(zf, str(self.root), max_file_size=10)
 
     def test_rollback_restores_previous_file(self):
         backup = Path(self.temp.name) / "backup"
