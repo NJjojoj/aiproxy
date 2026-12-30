@@ -23,6 +23,7 @@ function updateInfo(u) {
 const UI = {
   page: 'home', status: null, groups: [], nodes: [], mode: 'rule', curJob: null, lastJob: null,
   traffic: [], sse: null, sseTry: 0, logSse: null, logLevel: prefGet('logLevel', 'info'), logLines: [], logAuto: true,
+  logSource: 'core', logTimer: null,
   logPaused: false, logFilter: '', offline: false, offlineMsg: '',
   closed: {}, filter: '', showDead: prefGet('showDead', '1') !== '0', connFilter: '', ruleFilter: '', conns: null, rules: null,
   env: null, manifest: null, homeSig: '', testsSig: '', dnsCheck: null, dnsCheckStamp: 0, connSort: prefGet('connSort', 'down'), ruleEditMode: false, customOpen: false,
@@ -143,7 +144,7 @@ function renderTopbar() {
   else if (UI.page === 'profiles') h = '<button class="btn" data-act="subupdate" ' + (busy ? 'disabled' : '') + '>⟳ 更新全部订阅</button><button class="btn primary" data-act="subadd-open" ' + (busy ? 'disabled' : '') + '>＋ 添加订阅</button>';
   else if (UI.page === 'connections') h = '<button class="btn danger" data-act="connall" ' + (!s.running ? 'disabled' : '') + '>断开全部</button>';
   else if (UI.page === 'rules') h = '<button class="btn primary" data-act="rules-edit">✎ 编辑域名列表</button><button class="btn" data-act="rules-edit" data-file="google">✎ 编辑 Google 专表</button><button class="btn" data-act="open-dir" data-what="rules">打开规则文件</button>';
-  else if (UI.page === 'logs') h = '<div class="seg" id="log-seg">' + ['info', 'warning', 'error', 'debug'].map(l => '<button data-act="logs-level" data-level="' + l + '" class="' + (UI.logLevel === l ? 'active' : '') + '">' + l + '</button>').join('') + '</div><button class="btn" data-act="logs-pause">' + (UI.logPaused ? '▶ 继续' : '⏸ 暂停') + '</button><button class="btn" data-act="logs-clear">清空</button><button class="btn" data-act="open-dir" data-what="logs">日志目录</button>';
+  else if (UI.page === 'logs') h = '<button class="btn" data-act="logs-source">' + (UI.logSource === 'error' ? '内核日志' : '错误日志') + '</button><div class="seg" id="log-seg">' + ['info', 'warning', 'error', 'debug'].map(l => '<button data-act="logs-level" data-level="' + l + '" class="' + (UI.logLevel === l ? 'active' : '') + '">' + l + '</button>').join('') + '</div><button class="btn" data-act="logs-pause">' + (UI.logPaused ? '▶ 继续' : '⏸ 暂停') + '</button><button class="btn" data-act="logs-clear">清空</button><button class="btn" data-act="open-dir" data-what="logs">日志目录</button>';
   else if (UI.page === 'settings') h = '<button class="btn" data-act="check" ' + (busy || !s.running ? 'disabled' : '') + '>连通检查</button><button class="btn" data-act="checkfull" ' + (busy || !s.running ? 'disabled' : '') + '>完整检查</button><button class="btn primary" data-act="reload" ' + (busy ? 'disabled' : '') + '>重载配置</button>';
   else if (UI.page === 'tests') h = '<button class="btn" data-act="delayall" ' + (busy || !s.running ? 'disabled' : '') + '>⟳ 测全部延迟</button><button class="btn primary" data-act="test" ' + (busy || !s.running ? 'disabled' : '') + '>⚡ 智能优选</button>';
   else if (UI.page === 'home') h = '<button class="btn" data-act="check" ' + (busy || !s.running ? 'disabled' : '') + '>连通检查</button><button class="btn" data-act="reload" ' + (busy ? 'disabled' : '') + '>重载配置</button><span class="pill ' + (s.running ? 'on' : '') + '" id="pill-mode">' + (UI.offline ? '' : ({ rule: '规则模式', global: '全局模式', direct: '直连模式' }[s.mode] || '规则模式')) + '</span>';
@@ -678,8 +679,18 @@ function manageStreams() {
     } catch (e) { UI.sse = null; }
   }
   if (!running && UI.sse) { UI.sse.close(); UI.sse = null; UI.traffic = []; }
-  if (UI.page === 'logs' && running && !UI.logSse && !UI.logPaused) startLogStream();
-  if ((UI.page !== 'logs' || !running) && UI.logSse) { UI.logSse.close(); UI.logSse = null; }
+  if (UI.page === 'logs' && UI.logSource === 'core' && running && !UI.logSse && !UI.logPaused) startLogStream();
+  if ((UI.page !== 'logs' || UI.logSource !== 'core' || !running) && UI.logSse) { UI.logSse.close(); UI.logSse = null; }
+  if (UI.page === 'logs' && UI.logSource === 'error' && !UI.logPaused) {
+    if (!UI.logTimer) UI.logTimer = setInterval(() => { if (UI.page === 'logs' && UI.logSource === 'error' && !UI.logPaused) loadErrorLog(); }, 3000);
+  } else if (UI.logTimer) { clearInterval(UI.logTimer); UI.logTimer = null; }
+}
+function loadErrorLog() {
+  return api('/api/log?source=error&n=500').then(r => {
+    if (UI.page !== 'logs' || UI.logSource !== 'error') return;
+    UI.logLines = (r.log || '').split('\n').filter(Boolean).slice(-500).map(l => ({ t: '', lv: 'error', m: l }));
+    renderLogView();
+  }).catch(() => {});
 }
 function startLogStream() {
   try {
@@ -966,17 +977,21 @@ function renderLogs(light) {
   if (light && $('#logbox')) return;
   el.innerHTML = `<div class="toolbar">
       <input class="input" id="log-filter" placeholder="筛选关键字…" value="${esc(UI.logFilter)}">
-      <span class="mut" style="font-size:12px">级别在右上角切换：trace &lt; debug &lt; info &lt; warning &lt; error，选 info 显示 info 及以上；完整日志在 logs\\mihomo.log。</span>
+      <span class="mut" style="font-size:12px">${UI.logSource === 'error' ? '关键路径异常与失败记录，完整日志在 logs\\error.log（每 3 秒刷新）。' : '级别在右上角切换：trace &lt; debug &lt; info &lt; warning &lt; error，选 info 显示 info 及以上；完整日志在 logs\\mihomo.log。'}</span>
       <span class="mut" style="margin-left:auto;font-size:12px" id="log-count"></span></div>
     <div class="logbox" id="logbox"></div>
     <div class="mut" style="font-size:12px;margin-top:8px"><label class="check"><input type="checkbox" id="log-auto" ${UI.logAuto ? 'checked' : ''}> 自动滚动</label></div>`;
   const box = $('#logbox');
   if (!UI.logLines.length) {
-    api('/api/log?n=200').then(r => {
-      if (UI.page !== 'logs' || !box) return;
-      UI.logLines = (r.log || '').split('\n').filter(Boolean).slice(-200).map(l => ({ t: '', lv: 'info', m: l }));
-      renderLogView();
-    }).catch(() => renderLogView());
+    if (UI.logSource === 'error') {
+      loadErrorLog();
+    } else {
+      api('/api/log?n=200').then(r => {
+        if (UI.page !== 'logs' || !box || UI.logSource !== 'core') return;
+        UI.logLines = (r.log || '').split('\n').filter(Boolean).slice(-200).map(l => ({ t: '', lv: 'info', m: l }));
+        renderLogView();
+      }).catch(() => renderLogView());
+    }
   } else renderLogView();
   $('#log-filter').addEventListener('input', e => { UI.logFilter = e.target.value.trim().toLowerCase(); renderLogView(); });
   $('#log-auto').addEventListener('change', e => { UI.logAuto = e.target.checked; });
@@ -1254,6 +1269,14 @@ document.addEventListener('click', async e => {
   if (act === 'connall') { await api('/api/connections', undefined, 'DELETE'); UI.conns = null; await loadConns(); renderConnRows(); toast('已断开全部连接', 'ok'); return; }
   if (act === 'rules-edit') { openRulesEditor(d.file); return; }
   if (act === 'rules-save') { const ta = $('#rules-text'); const text = ta.value; const file = ta.dataset.file || ''; const r = await api('/api/rules-file', file ? { text, file } : { text }); if (r.error || r.ok === false) { toast('保存失败：' + (r.error || ''), 'bad'); return; } UI.closeModal(); toast('规则已保存，重载中…', 'ok'); if (r.job) { UI.curJob = r.job; UI.lastJob = r.job; updateBanner(); } UI.rules = null; if (UI.page === 'rules') renderRules(); return; }
+  if (act === 'logs-source') {
+    UI.logSource = UI.logSource === 'error' ? 'core' : 'error';
+    UI.logLines = [];
+    if (UI.logSse) { UI.logSse.close(); UI.logSse = null; }
+    if (UI.logTimer) { clearInterval(UI.logTimer); UI.logTimer = null; }
+    renderTopbar(); renderLogs(false);
+    return;
+  }
   if (act === 'logs-level') { UI.logLevel = d.level; prefSet('logLevel', d.level); renderTopbar(); renderLogView(); if (UI.logSse) { UI.logSse.close(); UI.logSse = null; } manageStreams(); return; }
   if (act === 'logs-pause') {
     UI.logPaused = !UI.logPaused;
