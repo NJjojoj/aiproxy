@@ -247,6 +247,35 @@ def write_default_rules():
     return wrote
 
 
+_DOMAIN_RE = re.compile(r'^(?=.{1,253}$)([a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$')
+
+
+def validate_rules_text(text):
+    """校验规则文件文本（保存前预检，G5）。返回 (ok, errors)，errors 是 ['第 N 行: ...']。"""
+    known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_MUSE, 'DIRECT', 'REJECT'}
+    errors = []
+    for i, raw in enumerate((text or '').replace('\r\n', '\n').split('\n'), 1):
+        ln = raw.strip()
+        if not ln or ln.startswith('#'):
+            continue
+        if ln.startswith('@'):
+            parts = ln[1:].split(' ', 1)
+            if len(parts) != 2 or not parts[1].strip():
+                errors.append('第 %d 行: @ 规则要写成「@组名 域名」' % i)
+                continue
+            g, d = parts[0].strip(), parts[1].strip()
+            if g not in known and not g.startswith('AI-'):
+                errors.append('第 %d 行: 未知策略组 %r' % (i, g))
+                continue
+        else:
+            d = ln
+        if any(ch.isspace() for ch in d) or '/' in d or ':' in d:
+            errors.append('第 %d 行: 域名非法（只写域名，不带协议/路径/空格）: %r' % (i, d))
+        elif not _DOMAIN_RE.match(d.lower()):
+            errors.append('第 %d 行: 域名格式不合法: %r' % (i, d))
+    return (len(errors) == 0), errors
+
+
 REJECT_DOMAINS = [
     'ad.doubleclick.net', 'static.doubleclick.net', 'metrics.g.doubleclick.net', 'googleads.g.doubleclick.net',
     'pagead2.googlesyndication.com', 'pagead.l.google.com', 'adservice.google.com', 'www.googletagmanager.com',

@@ -729,16 +729,45 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 if not text.strip():
                     self._json({'ok': False, 'error': '规则文件不能为空'})
                 else:
+                    # G5（2026-12-31）：先离线校验规则语法；写盘后再用 mihomo -t 校验生成配置，
+                    # 校验不过就回滚旧文件并重建配置，保证运行中的内核与磁盘规则一致。
+                    ok_syn, errs = validate_rules_text(text)
+                    if not ok_syn:
+                        self._json({'ok': False, 'error': '规则语法有误：' + '；'.join(errs[:5]),
+                                    'errors': errs[:20]})
+                        return
                     os.makedirs(os.path.dirname(rp), exist_ok=True)
                     bak = rp + '.bak'
-                    if os.path.exists(rp):
+                    had_old = os.path.exists(rp)
+                    old = ''
+                    if had_old:
                         with open(rp, 'r', encoding='utf-8') as f:
                             old = f.read()
-                        with open(bak, 'w', encoding='utf-8') as f:
+                        with open(bak, 'w', encoding='utf-8', newline='\n') as f:
                             f.write(old)
                     with open(rp, 'w', encoding='utf-8', newline='\n') as f:
                         f.write(text.replace('\r\n', '\n'))
-                    jid = run_job('rules', lambda: cmd_reload() if is_running() else (build_core_config(), True)[-1])
+                    cfg_ok = False
+                    try:
+                        build_core_config()
+                        cfg_ok = validate_config()
+                    except Exception as ex:
+                        cfg_ok = False
+                        log_error('rules-file', msg='配置校验异常：%s' % ex)
+                    if not cfg_ok:
+                        # 回滚：恢复旧内容（原本没有就删掉），并重建配置
+                        try:
+                            if had_old:
+                                with open(rp, 'w', encoding='utf-8', newline='\n') as f:
+                                    f.write(old)
+                            else:
+                                os.remove(rp)
+                            build_core_config()
+                        except Exception as ex:
+                            log_error('rules-file', msg='回滚失败：%s' % ex)
+                        self._json({'ok': False, 'error': '配置校验失败（mihomo -t），已回滚旧规则，未热重载'})
+                        return
+                    jid = run_job('rules', lambda: cmd_reload() if is_running() else True)
                     self._json({'ok': True, 'job': jid, 'backup': bak})
             elif p == '/api/clearbad':
                 with _STATE_LOCK:
