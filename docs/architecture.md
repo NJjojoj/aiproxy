@@ -37,7 +37,27 @@
 
 ```
 aiproxy/
-├─ aiproxy.py             控制器（单文件，零第三方依赖）
+├─ aiproxy.py             控制器（单文件发行产物，由 src/ 构建生成，零第三方依赖）
+├─ src/                   控制器源码模块（按固定顺序拼回 aiproxy.py）
+│  ├─ 00_header.py        文档字符串、导入、路径与全局常量
+│  ├─ logging.py          日志轮转与错误日志
+│  ├─ state.py            配置 / 状态读写与坏节点记录
+│  ├─ verify.py           探测头、出口 IP / 地区探测与真实端点验证
+│  ├─ stats.py            每日统计、阈值告警与验证目标
+│  ├─ net.py              DNS 自检、HTTP 抓取与通用工具
+│  ├─ node.py             AI 出口地区硬锁与出口类型判断
+│  ├─ mihomo.py           进程管理、内核安装与 setup
+│  ├─ subs.py             订阅解析、自建节点与订阅管理
+│  ├─ rules.py            分流规则表、内核配置生成与校验
+│  ├─ selection.py        节点测速、优选、并发验证与固定
+│  ├─ commands.py         命令行子命令与系统代理
+│  ├─ console.py          控制台静态资源、PAC、后台任务与状态缓存
+│  ├─ update.py           自更新、打包与发版
+│  ├─ web.py              控制台 HTTP 请求处理
+│  ├─ window.py           内嵌窗口、托盘图标与窗口控制
+│  ├─ watchdog.py         看门狗与熔断快速切换
+│  ├─ gui.py              GUI 入口与窗口守护
+│  └─ cli.py              main 入口
 ├─ aiproxy.cmd            Windows 启动器（无参 = 控制台；带参 = 透传命令）
 ├─ _relaunch_console.vbs  控制台重启辅助脚本
 ├─ aiproxy.ico            程序图标
@@ -48,10 +68,13 @@ aiproxy/
 ├─ web/                   控制台前端（index.html / app.js / app.css / favicon）
 ├─ docs/                  项目文档（shots/ 为控制台截图）
 └─ tools/                 构建与运维辅助脚本
+   ├─ build.py            把 src/ 模块按固定顺序拼回 aiproxy.py（确定性构建）
    ├─ make_icon.py        生成程序图标（依赖 Pillow）
    ├─ runjob.ps1          轮询控制台后台任务
    └─ shoot.ps1           无头 Edge 截取控制台各页面
 ```
+
+**改代码流程**：修改 `src/` 下对应模块 → 运行 `python tools/build.py` 重新生成根目录 `aiproxy.py` → 提交 `src/` 与生成的 `aiproxy.py`。构建是纯拼接、确定性的，同样输入产出逐字节相同的 `aiproxy.py`；`python tools/build.py --check` 可校验两者是否一致。`aiproxy.py` 仍是 PyInstaller 打包入口与自更新 `UPDATE_FILES` 中的单文件。
 
 **不随源码入库的目录**（运行时 / 内核 / 发布产物）：`bin/`（内核）、`runtime/`（内置 Python 运行时）、`run/`（运行态与状态）、`logs/`、`config.json`（本地 secret）。
 
