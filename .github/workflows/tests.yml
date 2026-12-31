@@ -1,4 +1,4 @@
-name: Offline regression tests
+name: Python regression tests
 
 on:
   push:
@@ -10,8 +10,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  offline-tests:
-    name: Offline tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+  tests:
+    name: Regression tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,18 +30,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Compile application
         run: python -m py_compile aiproxy.py
-      - name: Run offline tests
-        shell: bash
+      - name: Verify generated single-file build
+        run: python tools/build.py --check
+      - name: Run unittest regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Run offline tool tests
         run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(tools/test_*.py)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "no tools/test_*.py found" >&2
-            exit 1
-          fi
-          echo "running ${#files[@]} offline test files"
-          for f in "${files[@]}"; do
-            echo "=== $f ==="
-            python "$f"
-          done
+          python -c "import pathlib, subprocess, sys; files = sorted(pathlib.Path('tools').glob('test_*.py')); print('Running', len(files), 'offline test files'); sys.exit('No tools/test_*.py files found' if not files else 0)"
+          python -c "import pathlib, subprocess; [subprocess.run([__import__('sys').executable, str(path)], check=True) for path in sorted(pathlib.Path('tools').glob('test_*.py'))]"
