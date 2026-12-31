@@ -1,10 +1,8 @@
 name: One-time Git history cleanup
 on:
-  push:
+  pull_request:
     branches:
-      - maintenance/assets-history-cleanup
-    paths:
-      - .github/workflows/one-time-history-rewrite.yml
+      - main
 permissions:
   contents: write
   actions: write
