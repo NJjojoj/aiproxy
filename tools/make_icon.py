@@ -121,12 +121,12 @@ def render(size):
 def main():
     base = render(BASE)
     sizes = [16, 24, 32, 48, 64, 128, 256, 512]
-    imgs = [render(sz) for sz in sizes]
     base.save(OUT_ICO, format='ICO', sizes=[(s, s) for s in sizes])
     print('已生成', OUT_ICO, sizes)
     os.makedirs(os.path.dirname(OUT_FAV), exist_ok=True)
     fav = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
-    fav.paste(render(64), (0, 0), render(64))
+    fav_img = render(64)
+    fav.paste(fav_img, (0, 0), fav_img)
     fav.save(OUT_FAV, format='ICO', sizes=[(16, 16), (32, 32), (64, 64)])
     print('已生成', OUT_FAV)
 
