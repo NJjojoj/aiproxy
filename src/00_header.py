@@ -244,8 +244,8 @@ DEFAULTS = {
     # DEAD_PRUNE_ROUNDS 轮都不通的节点，写回订阅缓存时按名字剔除（mihomo 不再加载）；DEAD_PRUNE_TTL 秒后放回重测。
     'auto_prune_dead': True,
     'tun_enabled': False,      # TUN 模式：网络层虚拟网卡接管，所有应用免配置走代理（需管理员权限）
-    # 允许局域网设备共用代理（2026-12-29 加：手机 Telegram 在 Wi-Fi 下连不上，手机代理指向 PC:7898）。
-    # 默认关；开时内核监听 0.0.0.0（bind-address 0.0.0.0），控制台 API 仍只听 127.0.0.1（带 secret）。
+    # 允许局域网设备共用代理：2026-12-31 起废弃（Muse/ChatGPT 复核 P0：只监听 127.0.0.1），
+    # 生成配置时强制 allow-lan=false / bind-address=127.0.0.1，此处仅保留键位兼容旧配置。
     'allow_lan': False,
     'tun_stack': 'system',     # TUN 协议栈：system / gvisor / mixed
     'dns_nameserver': [],      # 自定义 DNS（留空用默认）

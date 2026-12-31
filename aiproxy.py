@@ -244,8 +244,8 @@ DEFAULTS = {
     # DEAD_PRUNE_ROUNDS 轮都不通的节点，写回订阅缓存时按名字剔除（mihomo 不再加载）；DEAD_PRUNE_TTL 秒后放回重测。
     'auto_prune_dead': True,
     'tun_enabled': False,      # TUN 模式：网络层虚拟网卡接管，所有应用免配置走代理（需管理员权限）
-    # 允许局域网设备共用代理（2026-12-29 加：手机 Telegram 在 Wi-Fi 下连不上，手机代理指向 PC:7898）。
-    # 默认关；开时内核监听 0.0.0.0（bind-address 0.0.0.0），控制台 API 仍只听 127.0.0.1（带 secret）。
+    # 允许局域网设备共用代理：2026-12-31 起废弃（Muse/ChatGPT 复核 P0：只监听 127.0.0.1），
+    # 生成配置时强制 allow-lan=false / bind-address=127.0.0.1，此处仅保留键位兼容旧配置。
     'allow_lan': False,
     'tun_stack': 'system',     # TUN 协议栈：system / gvisor / mixed
     'dns_nameserver': [],      # 自定义 DNS（留空用默认）
@@ -3541,6 +3541,57 @@ REJECT_DOMAINS = [
 ]
 
 
+def available_pool_group_names():
+    """当前订阅里真实有节点的地区池组名（如 AI-US）；build_core_config 与 build_rules 共用，
+    保证 @AI-XX 规则不会引用不存在的组（mihomo 会因未知策略组校验失败）。"""
+    try:
+        names_low = [str(x) for x in sub_node_names()]
+    except Exception:
+        names_low = []
+    out = set()
+    for code, label, pat in AI_POOLS:
+        try:
+            hit = any(re.search(pat, nm, re.I) for nm in names_low)
+        except re.error:
+            hit = False
+        if hit:
+            out.add('AI-%s' % code)
+    return out
+
+
+def validate_ai_lock(conf=None):
+    """AI 出口地区锁校验（P0，2026-12-31）：返回 (ok, errors)。
+    - 内核只监听回环：allow-lan 必须 False、bind-address 必须 127.0.0.1；
+    - 配了 ai_region_lock 时：AI 主组候选只能是「锁定地区池组 + AUTO + FALLBACK + 命中锁定地区的自建节点」，
+      AUTO/FALLBACK 必须带 filter=锁定地区正则，且 AI 主组自身也带同样 filter。"""
+    errors = []
+    if conf is None:
+        conf = build_core_config()
+    if conf.get('allow-lan') is not False:
+        errors.append('allow-lan 必须为 false（当前 %r）' % conf.get('allow-lan'))
+    if str(conf.get('bind-address') or '') != '127.0.0.1':
+        errors.append('bind-address 必须为 127.0.0.1（当前 %r）' % conf.get('bind-address'))
+    lock = ai_lock_code()
+    if not lock:
+        return (not errors), errors
+    pat = ai_lock_pat(lock)
+    by_name = {g.get('name'): g for g in (conf.get('proxy-groups') or []) if isinstance(g, dict)}
+    ai = by_name.get(GROUP) or {}
+    allowed = {GROUP_AUTO, GROUP_FB, 'AI-%s' % lock}
+    bad = [p for p in (ai.get('proxies') or []) if p not in allowed and not re.search(pat, str(p), re.I)]
+    if bad:
+        errors.append('AI 主组含非 %s 候选：%s' % (lock, '、'.join(map(str, bad[:8]))))
+    if 'DIRECT' in (ai.get('proxies') or []):
+        errors.append('AI 主组不应含 DIRECT')
+    if str(ai.get('filter') or '') != pat:
+        errors.append('AI 主组缺少 %s filter' % lock)
+    for gname in (GROUP_AUTO, GROUP_FB):
+        g = by_name.get(gname) or {}
+        if str(g.get('filter') or '') != pat:
+            errors.append('%s 组缺少 %s filter' % (gname, lock))
+    return (not errors), errors
+
+
 def build_rules():
     """规则顺序：私网直连 → REJECT（可选）→ 国内强制直连 → AI 文件规则（AI 组）
     → 内置外网通用表（PROXY 组）→ MATCH,<final>（默认 DIRECT，国内永不误走代理）。"""
@@ -3563,6 +3614,8 @@ def build_rules():
         if not os.path.exists(RULES_PATH):
             write_default_rules()
         known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_MUSE, 'DIRECT', 'REJECT'}
+        # 2026-12-31（P1）：@AI-<地区> 引用的地区池组必须真实存在，否则 mihomo 校验会因未知策略组失败
+        avail_pools = available_pool_group_names()
 
         def _read_rules(rp):
             if not os.path.exists(rp):
@@ -3587,7 +3640,7 @@ def build_rules():
                 if len(parts) != 2:
                     continue
                 g, d = parts[0].strip(), parts[1].strip()
-                if g not in known and not g.startswith('AI-'):
+                if g not in known and g not in avail_pools:
                     print('[rules] 未知策略组 %r（域名 %s）→ 回落 %s' % (g, d, GROUP))
                     g = GROUP
                 # 2026-12-29 主人定：Muse 桌面端对出口 IP 变化敏感，不要来回切。HK 虽可用（muse.ai/api.muse.ai/
@@ -3692,17 +3745,16 @@ def build_core_config():
         ai_extra['filter'] = ai_lock_pat(lock)
     customs = load_custom_nodes()
     custom_names = [n['name'] for n in customs]
-    # ---- 地区池（只对订阅里真实存在的地区建组）----
-    names_low = [str(x) for x in sub_node_names()]
+    # 2026-12-31（P0，Muse/ChatGPT 复核）：AI 主组 select 候选收窄到「锁定地区」的路径。
+    # 原来候选里带 PROXY-AUTO/PROXY-FALLBACK/PROXY/DIRECT 和所有 AI-<地区> 池，手动选或
+    # 控制台切一下就绕过了美国锁；现在只留：锁定地区池组（如 AI-US）+ AUTO + FALLBACK +
+    # 自建节点里名字命中锁定地区的。provider 节点仍通过 use+filter（ai_extra）暴露，固定节点照旧可用。
+    pool_names = available_pool_group_names()
     pool_groups = []
     for code, label, pat in AI_POOLS:
-        try:
-            hit = any(re.search(pat, nm, re.I) for nm in names_low)
-        except re.error:
-            hit = False
-        if not hit:
-            continue
         gname = 'AI-%s' % code
+        if gname not in pool_names:
+            continue
         pool_groups.append({
             'name': gname, 'type': 'url-test', 'use': names, 'filter': pat,
             'url': c['test_url'], 'interval': 300, 'tolerance': 80, 'lazy': True,
@@ -3711,8 +3763,19 @@ def build_core_config():
             # 导致该组只剩 COMPATIBLE 的空组、永远选不了节点。exclude_regions 的语义是
             # 「AI 主组/AUTO/FALLBACK 自动优选时排除该地区」，不该连手动指定的地区池一起清空。
         })
+    ai_candidates = list(custom_names) + [GROUP_AUTO, GROUP_FB]
+    if lock:
+        pat = ai_lock_pat(lock)
+        bad_custom = [n for n in custom_names if not re.search(pat, n, re.I)]
+        if bad_custom:
+            print('[config] 自建节点未确认属 %s，已从 AI 组候选移除：%s' % (lock, '、'.join(bad_custom[:5])))
+        ai_candidates = [n for n in custom_names if re.search(pat, n, re.I)] + [GROUP_AUTO, GROUP_FB]
+        if ('AI-%s' % lock) in pool_names:
+            ai_candidates.append('AI-%s' % lock)
+    else:
+        ai_candidates = list(custom_names) + [GROUP_AUTO, GROUP_FB] + [g['name'] for g in pool_groups]
     groups = [
-        {'name': GROUP, 'type': 'select', 'proxies': custom_names + [GROUP_AUTO, GROUP_FB, GROUP_G_AUTO, GROUP_G_FB, GROUP_G, 'DIRECT'] + [g['name'] for g in pool_groups], 'use': names, **ai_extra},
+        {'name': GROUP, 'type': 'select', 'proxies': ai_candidates, 'use': names, **ai_extra},
         {'name': GROUP_AUTO, 'type': 'url-test', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300,
          'tolerance': 80, 'lazy': True, **ai_extra},
         {'name': GROUP_FB, 'type': 'fallback', 'proxies': custom_names, 'use': names, 'url': c['test_url'], 'interval': 300, 'lazy': True, **ai_extra},
@@ -3740,8 +3803,10 @@ def build_core_config():
     # 与 US 一致），@MUSE 改走外网通用组（HK 优先、US 兜底），不再单独建 HK 组。
     conf = {
         'mixed-port': c['port'],
-        'allow-lan': bool(c.get('allow_lan', False)),
-        'bind-address': '0.0.0.0' if c.get('allow_lan', False) else '127.0.0.1',
+        # 2026-12-31（P0，Muse/ChatGPT 复核）：只监听回环。原来的 allow_lan 开关会把内核绑到
+        # 0.0.0.0（实测本机 7898 曾监听 0.0.0.0），现在强制关闭、不再读取该开关。
+        'allow-lan': False,
+        'bind-address': '127.0.0.1',
         'mode': 'rule',
         'log-level': c['log_level'],
         'ipv6': False,
@@ -3825,9 +3890,18 @@ def build_core_config():
     if not c.get('dns_fake_ip'):
         dns['enhanced-mode'] = 'redir-host'
     conf['dns'] = dns
+    # 2026-12-31（P0 启动保护）：AI 出口锁 / 只监听回环校验不过就拒绝写配置，避免带病热重载。
+    _ok_lock, _errs_lock = validate_ai_lock(conf)
+    if not _ok_lock:
+        for e in _errs_lock:
+            log_error('build_core_config', msg='安全校验失败：' + e)
+        raise RuntimeError('配置安全校验失败：' + '；'.join(_errs_lock))
     os.makedirs(RUN, exist_ok=True)
-    with open(CORE_CFG, 'w', encoding='utf-8') as f:
+    # 原子写入：先写临时文件再 os.replace，校验/写入中途失败不会留下半截配置（P1）
+    tmp_cfg = CORE_CFG + '.tmp'
+    with open(tmp_cfg, 'w', encoding='utf-8') as f:
         json.dump(conf, f, ensure_ascii=False, indent=1)
+    os.replace(tmp_cfg, CORE_CFG)
     return conf
 
 
