@@ -83,6 +83,10 @@ STREAK_MIN = 2
 # （写回订阅缓存时按名字过滤），DEAD_PRUNE_TTL 秒后放回池子重新测一轮。
 DEAD_PRUNE_ROUNDS = 2
 DEAD_PRUNE_TTL = 21600
+# 自动清理的兜底：本轮存活率低于该阈值（或 got 为空）视为测速自身失真，整轮跳过不记 streak；
+# 候选节点逐个显式复测的超时（毫秒），复测通过即清 streak。
+DEAD_PRUNE_MIN_ALIVE_RATE = 0.05
+DEAD_PRUNE_RETEST_TIMEOUT = 10000
 
 
 def _prune_bad(st):

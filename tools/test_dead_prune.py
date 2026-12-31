@@ -112,5 +112,73 @@ class DeadPruneTest(unittest.TestCase):
         self.assertEqual(list(st['dead_pruned'].keys()), ['new-node'])
 
 
+class DeadPruneDecideTest(unittest.TestCase):
+    """2027-01-01 修复：group delay 漏测不再直接判死，必须显式复测失败才计 streak。"""
+
+    def test_missing_from_got_but_retest_ok_not_pruned(self):
+        # 存活率正常但大量漏测的场景：100 个节点里 got 只有 20，其余显式复测全通过
+        names2 = ['m%03d' % i for i in range(100)]
+        alive2 = set(names2[:20])
+        retest_ok = {nm: True for nm in names2[20:]}
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names2, alive2, retest_ok, {}, {}, time.time())
+        self.assertEqual(skipped, '')
+        self.assertEqual(streak, {})
+        self.assertEqual(pr, {})
+        self.assertEqual(newly, [])
+
+    def test_retest_fail_two_rounds_pruned(self):
+        names = ['a', 'b', 'c'] + ['ok%02d' % i for i in range(20)]
+        alive = set(names[3:])
+        retest_ok = {'a': False, 'b': True, 'c': False}
+        now = time.time()
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names, alive, retest_ok, {}, {}, now)
+        self.assertEqual(skipped, '')
+        self.assertEqual(streak, {'a': 1, 'c': 1})
+        self.assertEqual(pr, {})
+        self.assertEqual(newly, [])
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names, alive, retest_ok, streak, pr, now)
+        self.assertEqual(streak, {'a': 2, 'c': 2})
+        self.assertEqual(set(pr.keys()), {'a', 'c'})
+        self.assertEqual(set(newly), {'a', 'c'})
+        # 显式复测通过的直接清 streak
+        retest_ok2 = {'a': True, 'b': True, 'c': False}
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names, alive, retest_ok2, streak, pr, now)
+        self.assertNotIn('a', streak)
+        self.assertEqual(streak, {'c': 3})
+        self.assertEqual(newly, [])
+
+    def test_low_alive_rate_skipped(self):
+        names = ['n%03d' % i for i in range(1000)]
+        alive = set(names[:10])          # 1% < 5%
+        retest_ok = {nm: False for nm in names[10:]}
+        old_streak = {'n500': 1}
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names, alive, retest_ok, old_streak, {}, time.time())
+        self.assertNotEqual(skipped, '')
+        self.assertEqual(streak, old_streak)
+        self.assertEqual(pr, {})
+        self.assertEqual(newly, [])
+        # got 为空同样跳过
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names, set(), retest_ok, old_streak, {}, time.time())
+        self.assertNotEqual(skipped, '')
+        self.assertEqual(streak, old_streak)
+
+    def test_alive_with_streak_retested(self):
+        # 本轮在 got 里但已有 streak 的也属于候选：复测失败继续计 streak
+        names = ['x', 'y'] + ['ok%02d' % i for i in range(20)]
+        alive = set(names)
+        retest_ok = {'x': False}
+        streak, pr, newly, skipped = ap.dead_prune_decide(
+            names, alive, retest_ok, {'x': 1}, {}, time.time())
+        self.assertEqual(skipped, '')
+        self.assertEqual(streak, {'x': 2})
+        self.assertEqual(set(pr.keys()), {'x'})
+
+
 if __name__ == '__main__':
     unittest.main()
