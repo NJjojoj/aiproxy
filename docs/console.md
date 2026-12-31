@@ -54,9 +54,3 @@
 ### 设置
 
 ![设置](shots/settings.png)
-
-### 历史截图（旧版首页）
-
-![旧版首页-连通检查](shots/check.png)
-
-![旧版首页-接入方式](shots/subs.png)
