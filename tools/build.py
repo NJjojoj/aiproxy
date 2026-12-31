@@ -39,6 +39,33 @@ def _lf(data):
     return data.replace(b'\r\n', b'\n')
 
 
+RULES_FILES = {
+    '@@RULES_AI_DOMAINS@@': os.path.join(ROOT, 'rules', 'ai-domains.txt'),
+    '@@RULES_GOOGLE_DOMAINS@@': os.path.join(ROOT, 'rules', 'google-domains.txt'),
+}
+
+
+def _inject_rules(text):
+    """把 src/rules.py 里的 @@RULES_*@@ 标记替换成 rules/*.txt 的当前内容（单源：文件是唯一真相）。
+
+    2027-01-01（Muse/Helium 复核 P0-1）：原来 DEFAULT_RULES 内嵌一份旧表，与 rules/ai-domains.txt 漂移，
+    新装机和老用户行为分叉。现在内嵌常量在构建时由 rules 文件生成；文件内容里的三引号和反斜杠会转义，
+    保证生成的是合法 Python 字面量且内容逐字节等于文件。
+    """
+    for marker, path in RULES_FILES.items():
+        if marker not in text:
+            continue
+        if not os.path.isfile(path):
+            raise SystemExit('缺少规则文件：%s' % path)
+        with open(path, 'r', encoding='utf-8', newline='') as f:
+            body = f.read().replace('\r\n', '\n')
+        body = body.replace('\\', '\\\\').replace('"""', '\\"\\"\\"')
+        if not body.endswith('\n'):
+            body += '\n'
+        text = text.replace(marker, body)
+    return text
+
+
 def build_bytes():
     parts = []
     for name in MODULES:
@@ -46,7 +73,10 @@ def build_bytes():
         if not os.path.isfile(path):
             raise SystemExit('缺少模块：%s' % path)
         with open(path, 'rb') as f:
-            parts.append(_lf(f.read()))
+            data = _lf(f.read())
+        if name == 'rules.py':
+            data = _inject_rules(data.decode('utf-8')).encode('utf-8')
+        parts.append(data)
     return b''.join(parts)
 
 

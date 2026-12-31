@@ -3259,24 +3259,80 @@ def cmd_sub_rm(name):
 
 # ---------------------------------------------------------------- 规则与配置
 
-DEFAULT_RULES = """# aiproxy 分流域名（只写走代理的域名；不在列表里的一律 DIRECT）
-# 每行一个域名后缀；以 # 开头为注释
-# ---- 以下为国内可达的例外，强制直连（放最前） ----
+DEFAULT_RULES = """# aiproxy 分流域名表
+# ------------------------------------------------------------------
+# 语法（每行一条，域名按后缀匹配，子域自动覆盖）：
+#   域名             → 走 AI 组（默认；AI 组=AUTO 时自动选最快节点）
+#   @DIRECT 域名     → 强制直连（国内能直连的服务，绝不出境）
+#   @AI 域名        → 走 AI 组
+#   @PROXY 域名      → 走外网通用组（Google 搜索 / YouTube / GitHub / Telegram 等）
+#
+# 重要：不在本文件里的域名一律直连（MATCH,DIRECT），国内网络不受影响。
+# ------------------------------------------------------------------
+
+# ---- 国内可达例外：强制直连（放最前） ----
 @DIRECT google.cn
 @DIRECT googleapis.cn
 @DIRECT gstatic.cn
 @DIRECT google-analytics-cn.com
 @DIRECT googletagmanager-cn.com
 @DIRECT www.googleapis.cn
-# ---- Google / Gemini 网页 ----
-google.com
+@DIRECT translate.googleapis.cn
+# grokai.org —— 2026-12-18 实测：独立资讯站（站方 disclaimer 明说与 xAI / Grok / X 无关），
+# 国内直连可达（Hostinger 荷兰机房，12–20s），经当前 AUTO 节点 15s 超时打不开；
+# 它不是按出口地区校验的 AI 服务，放直连最实用，开了系统代理也不至于打不开。
+# 真要它在代理里走，把它改到本文件 §xAI/Grok 段写成 grokai.org（走 AI 组）即可。
+@DIRECT grokai.org
+
+# ---- 国内大模型平台：强制直连，绝不出境（海外国际版不在此列） ----
+@DIRECT deepseek.com
+@DIRECT deepseek.cn
+@DIRECT moonshot.cn
+@DIRECT bigmodel.cn
+@DIRECT zhipuai.cn
+@DIRECT chatglm.cn
+@DIRECT minimaxi.com
+@DIRECT minimax.chat
+@DIRECT minimax.cn
+# MiniMax 国际站（agent/account/platform/api.minimax.io）：Akamai 对内地出口一律 307 回 minimaxi.com，
+# 签到与登录会全挂；走 AI 组出镜才回 200。2026-12-19 14:13 实测：直连 307 / 出镜 200
+@PROXY minimax.io
+@DIRECT stepfun.com
+@DIRECT baichuan-ai.com
+@DIRECT 01.ai
+@DIRECT xfyun.cn
+@DIRECT iflytek.com
+@DIRECT volces.com
+@DIRECT doubao.com
+@DIRECT dashscope.aliyuncs.com
+@DIRECT tongyi.aliyun.com
+@DIRECT qianwen.aliyun.com
+@DIRECT bailian.aliyun.com
+# 腾讯混元 / 元宝 / 元器
+@DIRECT hunyuan.tencent.com
+@DIRECT yuanbao.tencent.com
+@DIRECT yuanqi.tencent.com
+# 百度文心一言 / 千帆
+@DIRECT ernie.baidu.com
+@DIRECT yiyan.baidu.com
+@DIRECT wenxin.baidu.com
+@DIRECT qianfan.baidu.com
+# 快手可灵
+@DIRECT klingai.com
+@DIRECT klingai.kuaishou.com
+# 字节即梦 / 剪映（国内直连）
+@DIRECT jianying.com
+# Kimi 国际域（moonshot.cn 已直连）
+@DIRECT kimi.com
+
+# ================= Gemini / Google（专组规则已拆分） =================
+# Google / Gemini 的网页域名见同目录 google-domains.txt（已并入 @AI 组）
+# 主表只保留非 Google 的 AI 站点；两个文件按 主表 → google 表 顺序生效
+
+# ================= Google 基础设施（AI 组） =================
 googleapis.com
-gstatic.com
 googleusercontent.com
-google.ai
 google.dev
-deepmind.com
-deepmind.google
 g.co
 goo.gle
 ggpht.com
@@ -3288,148 +3344,227 @@ app-measurement.com
 crashlytics.com
 firebaseio.com
 withgoogle.com
-tensorflow.org
-kaggle.com
+@PROXY tensorflow.org
+@PROXY kaggle.com
 android.com
 chromium.org
 chrome.com
 v8.dev
 googlesource.com
-youtube.com
-youtu.be
-ytimg.com
-googlevideo.com
-youtube-nocookie.com
-youtubei.googleapis.com
 recaptcha.net
-2mdn.net
-# ---- OpenAI ----
+colab.research.google.com
+
+# ================= OpenAI =================
 openai.com
 chatgpt.com
+api.openai.com
+openai.azure.com
 oaistatic.com
 oaiusercontent.com
 sora.com
 openai.com.cdn.cloudflare.net
-# ---- Anthropic ----
+
+# ================= Codex 桌面端（OpenAI Codex CLI/桌面） =================
+codex.com
+codex.openai.com
+codex-cloud-backend.chatgpt.com
+auth.openai.com
+sentinel.openai.com
+bzr.openai.com
+cdn.platform.openai.com
+
+# ================= Anthropic / Claude =================
 anthropic.com
 claude.ai
+claude.com
+clau.de
 claudeusercontent.com
 anthropic.com.cdn.cloudflare.net
-# ---- xAI / Grok / X ----
+# Cloudflare 人机验证 + 特征开关（不过代理会卡在验证）
+client-api.arkoselabs.com
+challenges.cloudflare.com
+events.statsigapi.net
+featuregates.org
+identrust.com
+intercom.io
+intercomcdn.com
+
+# ================= xAI / Grok =================
 x.ai
 grok.com
-twitter.com
-x.com
-twimg.com
-t.co
-# ---- Perplexity / Mistral / Meta / 其他 AI ----
+
+# ================= Perplexity（全家桶：www / api / cdn / suggest / count / abby-edge） =================
 perplexity.ai
 pplx.ai
+
+# ================= 其他主流 AI 服务 =================
+# 2026-12-29 实测：mistral.ai HK 超时 / US 200 → 回 AI 组
 mistral.ai
-lechat.io
+@PROXY lechat.io
 meta.ai
-llama.com
-groq.com
-openrouter.ai
-together.ai
-together.xyz
-fireworks.ai
-deepinfra.com
-replicate.com
-replicate.delivery
-fal.ai
-fal.run
-modal.com
-huggingface.co
-hf.co
-hf-mirror.com
-civitai.com
-midjourney.com
-elevenlabs.io
-suno.com
-suno.ai
-runwayml.com
-stability.ai
-stable-diffusion.art
-leonardo.ai
-luma.ai
-pika.art
-krea.ai
-gamma.app
-notion.so
-notion.site
-character.ai
-poe.com
+# 2026-12-29 实测：llama.com HK 301 / US 301 → 外网组
+@PROXY llama.com
+metaaiusercontent.com
+api.meta.ai
+dev.meta.ai
+# 2026-12-29 实测：api.groq.com HK 403 / US 200 → 回 AI 组（必须排在 @PROXY groq.com 之前，否则被父域截胡）
+api.groq.com
+@PROXY groq.com
+@PROXY openrouter.ai
+# 2026-12-29 实测：usemagpie.ai HK 200 / US 200 → 外网组
+@PROXY usemagpie.ai
+@PROXY together.ai
+@PROXY together.xyz
+@PROXY fireworks.ai
+@PROXY deepinfra.com
+@PROXY replicate.com
+@PROXY replicate.delivery
+@PROXY fal.ai
+@PROXY fal.run
+@PROXY modal.com
+@PROXY huggingface.co
+@PROXY hf.co
+@PROXY civitai.com
+@PROXY midjourney.com
+@PROXY elevenlabs.io
+@PROXY suno.com
+@PROXY suno.ai
+@PROXY runwayml.com
+@PROXY stability.ai
+@PROXY stable-diffusion.art
+@PROXY leonardo.ai
+@PROXY luma.ai
+@PROXY pika.art
+@PROXY krea.ai
+@PROXY ideogram.ai
+@PROXY gamma.app
+@PROXY notion.so
+@PROXY notion.site
+@PROXY character.ai
+@PROXY poe.com
 quirion.com
-you.com
-phind.com
-devin.ai
-app.devin.ai
-api.devin.ai
+@PROXY you.com
+@PROXY phind.com
+@PROXY devin.ai
+@PROXY devin.com
+@PROXY app.devin.ai
+@PROXY api.devin.ai
+# 2026-12-29 实测：replit.com HK 403 / US 200 → 回 AI 组
 replit.com
-replit.dev
-v0.dev
-vercel.com
-ai-gateway.vercel.sh
-# ---- 编程 AI / 开发工具 ----
-github.com
-githubusercontent.com
-github.io
-githubassets.com
-github.dev
-githubcloud.com
-ghcr.io
-pkg.github.com
-api.github.com
-copilot.microsoft.com
-sydney.bing.com
-edgeservices.bing.com
-cloud.microsoft
-cursor.com
-cursor.sh
-api2.cursor.sh
-codeium.com
-exafunction.com
-windsurf.com
-jetbrains.com
-jetbrains.ai
-tabnine.com
-sourcegraph.com
-cody.ai
-ollama.com
-docker.com
-docker.io
-gcr.io
-quay.io
-registry.k8s.io
-k8s.io
-nvcr.io
-# ---- 文档 / 社区 / 消息（国内常被墙） ----
-arxiv.org
-openreview.net
-paperswithcode.com
-connectedpapers.com
-semanticscholar.org
-researchgate.net
-wikipedia.org
-wikimedia.org
-reddit.com
-redd.it
-medium.com
-discord.com
-discordapp.com
-discordapp.net
-telegram.org
-t.me
-telegram.me
-# ---- 出口 IP 归属查询（控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） ----
-ip-api.com
-ipwho.is
-api.ip.sb
-free.freeipapi.com
-ipinfo.io
-api.ipapi.is
-"""
+@PROXY replit.dev
+@PROXY v0.dev
+@PROXY bolt.new
+@PROXY lovable.dev
+@PROXY manus.im
+# 2026-12-29 实测：monica.im HK 超时 / US 200 → 回 AI 组
+monica.im
+@PROXY cohere.com
+@PROXY cohere.ai
+
+# ================= 编程 AI / 开发工具 =================
+@PROXY githubcopilot.com
+@PROXY api.githubcopilot.com
+@PROXY copilot-proxy.githubusercontent.com
+@PROXY copilot.microsoft.com
+@PROXY copilot.cloud.microsoft
+@PROXY sydney.bing.com
+@PROXY grazie.ai
+@PROXY jetbrains.ai
+@PROXY cursor.com
+@PROXY cursor.sh
+@PROXY api2.cursor.sh
+@PROXY codeium.com
+@PROXY exafunction.com
+@PROXY windsurf.com
+@PROXY tabnine.com
+@PROXY cody.ai
+@PROXY ollama.com
+# Simular / box：云端 AI 电脑（box.simular.ai、mcp.box.simular.ai、box-api、relay、api、platform）
+# 2026-12-29 实测：simular.ai HK 301 / US 301 → 外网组
+@PROXY simular.ai
+# Sai API（Simular 计算机智能体 API 门户）
+sai.work
+# Agents Anywhere：连接 Codex / Claude Code / DeepSeek 的远程 Agent 工作台
+# 2026-12-29 实测：agents-anywhere.com HK 301 / US 301 → 外网组
+@PROXY agents-anywhere.com
+
+# ================= 出口 IP 归属查询（aiproxy 控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） =================
+@PROXY ip-api.com
+@PROXY ipwho.is
+@PROXY api.ip.sb
+@PROXY free.freeipapi.com
+@PROXY ipinfo.io
+@PROXY api.ipapi.is
+
+# ---- 其他 AI 平台 ----
+# Hollow AI 工作台（projecthollow.com / api.projecthollow.com）与 soulstack.co.uk
+# 2026-12-29 实测：直连 1.4~1.8s 很卡；走 AI 组（US）projecthollow 655ms / api 227ms / soulstack 714ms → 走 AI 组
+projecthollow.com
+# Hollow 的 API 域名（204.16.174.113）：2026-12-29 实测直连 10.5s（TLS 7.9s，很卡），走 AI 组 529ms → 走 AI 组
+hollowapi.cv
+soulstack.co.uk
+# Hollow 注册页「Soulstack Verify」人机验证：前端调 Google Cloud Function
+# https://europe-west1-soulstack-prod.cloudfunctions.net（216.239.36.54 谷歌 IP，国内直连超时 → 页面报 Couldn't reach Soulstack Verify）
+# 2026-12-29 实测：直连 20s 超时；走 AI 组 762ms / PROXY 387ms → 走 AI 组
+europe-west1-soulstack-prod.cloudfunctions.net
+agnes-ai.com
+# SenseNova（2026-12-27）：国内用国际站的 API——国际站域名出境才能访问，
+# 国内域名（api.sensenova.cn / *.sensecore.cn）2026-12-27 实测直连可达，强制直连不绕路。
+# 2026-12-29 实测：sensenova.ai HK 200 / US 200 → 改走外网组（HK 最快，仍出境）
+@PROXY sensenova.ai
+@DIRECT sensenova.cn
+@DIRECT sensecore.cn
+
+# Meta Muse 个人智能体（muse.ai）—— 2026-12-29 主人定：Muse 桌面端对出口 IP 变化敏感，不要来回切。
+# HK 虽可用（muse.ai/api.muse.ai/applink.muse.ai/hatch.metaaivm.com/auth.meta.com 实测与 US 一致），
+# 但免费 HK 节点几分钟就死、外网组一换节点出口 IP 就变、Muse 桌面端掉线；AI 组锁 US（pinned + 备用）更稳。
+# @MUSE 固定走 AI 组（US），不再走 HK。
+@MUSE muse.ai
+# Meta 认证 / 图谱域（auth.meta.com、meta.graph.meta.com）—— 跟 muse.ai 同走 AI 组
+@MUSE meta.com
+# Meta 认证相关 CDN / 静态资源（2026-12-27 补：Muse 桌面端登录页会拉这些，直连被墙时页面缺资源卡白屏）
+@MUSE meta-cdn.net
+@MUSE fbcdn.net
+@MUSE cdninstagram.com
+# Muse VM 长连接网关（hatch.metaaivm.com，WebSocket）—— 同走 AI 组
+@MUSE metaaivm.com
+# 同名国内特赞 MuseAI（museailab.com / museai.cc / musedam.cc）：国内可达，强制直连不出境
+@DIRECT museailab.com
+@DIRECT museai.cc
+@DIRECT musedam.cc
+# 特赞配套后端（musetransfer / muselink / tezign 阿里云北京）：国内直连，避免被海外代理出口风控
+@DIRECT musetransfer.com
+@DIRECT muselink.cc
+@DIRECT tezign.com
+# Capy.ai —— 2026-12-25 02:50 实测：直连 200/3.23s，经 7898 出镜 200/1.88s；按主人要求加入 AI 组
+capy.ai
+# Capy 桌面客户端更新源（electron-updater generic provider，CloudFront）：直连不通、经代理 000/TLS 握手失败，2026-12-25 03:54 实测需走 PROXY 组
+@PROXY d1lfowv2t69uz0.cloudfront.net
+
+# Cloudflare Workers 订阅/API 域：2026-12-25 实测本地与内核 DNS 均被污染（阿里/腾讯 DoH 对 *.workers.dev 返回 Facebook 段 31.13.x / 185.60.x），只有经代理远端解析才拿得到真实 Cloudflare IP
+@PROXY workers.dev
+# 出口 IP 回显（自诊断用）：2026-12-25 加。chatgpt.com/cdn-cgi/trace 的 ip= 已改为返回 Cloudflare 任播地址
+# （实测 2a06:98c1:3101:: / 2606:4700:7:: / 104.18.32.0 / 2607:6bc0::），不能再用来查节点真实出口 IP 与 IP 类型。
+# 这三个回显站点走 AI 组，程序用它取真实出口 IP；不带 @ 前缀即默认 AI 组。
+ipify.org
+icanhazip.com
+myip.ipip.net
+
+# Sider AI 助手（sider.ai）：2026-12-25 主人反馈直连打不开（DNS 被污染到 63.176.x 超时），走 AI 组
+sider.ai
+
+# Discord（2026-12-28 主人定）：走台湾池 AI-TW（url-test 自动选最快 TW 节点；本机实测 TW 存活 1~2 个，最快 86ms）
+@AI-TW discord.com
+@AI-TW discordapp.com
+@AI-TW discordapp.net
+@AI-TW discord.gg
+
+# tt2066.top（Master 2026-12-30）：ai.tt2066.top/model-plaza 直连返回 403，走 AI 组（硬锁美国）
+tt2066.top
+
+# developers.cloudflare.com（Master 2026-12-30 打不开）：经内核 DIRECT / PROXY 组（HK 节点）均 000 超时，走 AI 组（US 实测 3/3 200）
+developers.cloudflare.com
+"""  # 由 tools/build.py 从 rules/ai-domains.txt 注入
 
 
 DEFAULT_GOOGLE_RULES = """# aiproxy Google / Gemini 专用域名表（从 ai-domains.txt 拆出）
@@ -3479,7 +3614,15 @@ DEFAULT_GOOGLE_RULES = """# aiproxy Google / Gemini 专用域名表（从 ai-dom
 @AI clients.google.com
 @AI accounts.youtube.com
 @AI g.co
-"""
+
+# ---- Google Antigravity（2026-12-31 官方 networking 文档 https://antigravity.google/docs/business/networking/）----
+# 登录/授权、BYOID 的 auth.cloud.google，以及 App/CLI 自动更新域（run.app）；antigravity.google.com 已被 @AI google.com 覆盖
+@AI antigravity.google
+@AI auth.cloud.google
+@AI antigravity-hub-auto-updater-974169037036.us-central1.run.app
+@AI antigravity-cli-auto-updater-974169037036.us-central1.run.app
+@AI antigravity-ide-auto-updater-974169037036.us-central1.run.app
+"""  # 由 tools/build.py 从 rules/google-domains.txt 注入
 
 
 def write_default_rules():
