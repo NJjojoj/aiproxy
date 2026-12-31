@@ -42,6 +42,40 @@ def delay_one(name, url=None, timeout=5000):
     return 0
 
 
+def dead_prune_decide(names, alive, retest_ok, streak, pr, now,
+                      rounds=DEAD_PRUNE_ROUNDS, min_rate=DEAD_PRUNE_MIN_ALIVE_RATE):
+    """纯函数：根据一轮全量测速结果 + 候选节点显式复测结果，计算新的 dead_streak / dead_pruned。
+
+    names: 本轮节点名列表；alive: 本轮 group delay 返回存活的名字集合；
+    retest_ok: {name: bool} 显式 delay_one 复测结果（只对候选节点有值，True=复测通过）；
+    streak / pr: 旧 state 字典（不原地修改）。
+    返回 (new_streak, new_pr, newly, skipped)。skipped 非空表示本轮跳过（存活率异常低）。
+    规则：存活率 < min_rate 或 alive 为空 → 整轮跳过；复测通过（或本轮存活且非候选）→ 清 streak；
+    只有显式复测失败才累加 streak，连续 rounds 轮失败记入 dead_pruned。
+    """
+    names = [nm for nm in names if nm]
+    alive_set = set(alive or ())
+    retest = retest_ok or {}
+    if not names or not alive_set or len(alive_set) / float(len(names)) < min_rate:
+        return dict(streak or {}), dict(pr or {}), [], '存活率异常低'
+    new_streak = {}
+    new_pr = dict(pr or {})
+    newly = []
+    for nm in names:
+        if nm in retest:
+            ok = bool(retest[nm])
+        else:
+            ok = nm in alive_set
+        if ok:
+            continue
+        cnt = int((streak or {}).get(nm) or 0) + 1
+        new_streak[nm] = cnt
+        if cnt >= rounds and nm not in new_pr:
+            new_pr[nm] = now
+            newly.append(nm)
+    return new_streak, new_pr, newly, ''
+
+
 def test_all_delays(workers=8, timeout=None, group=None):
     """优先走 /group/AUTO/delay：mihomo 自己并发测全部节点，一次返回 {name: delay}。
     实测本版本 provider 节点不在 /proxies/{name} 里（404），逐节点接口只作兜底。
@@ -134,37 +168,50 @@ def test_all_delays(workers=8, timeout=None, group=None):
     # 自动清理失效节点（1.1.19）：只有全量测速（PROXY-AUTO 组含全部节点）才计连续失败，避免只测了
     # AI 池（AUTO 组排除 HK 等）时把别的地区节点误判成死节点。连续 DEAD_PRUNE_ROUNDS 轮不通 →
     # 记入 dead_pruned，下次生成配置时从订阅缓存里剔除，TTL 到了自动放回重测。
+    # 2027-01-01 修复误杀：group delay 一次没测到不代表节点死（150s 超时/并发限制下大量节点没测到就
+    # 返回），候选节点必须逐个 delay_one 显式复测，复测失败才计 streak；本轮存活率异常低整轮跳过。
     if group_ok and group == GROUP_G_AUTO and cfg().get('auto_prune_dead', True):
         try:
+            names = [n.get('name') or '' for n in nodes]
+            alive = set(got.keys())
             with _STATE_LOCK:
                 st = state()
-                alive_set = set(got.keys())
                 streak = st.get('dead_streak') if isinstance(st.get('dead_streak'), dict) else {}
                 pr = st.get('dead_pruned') if isinstance(st.get('dead_pruned'), dict) else {}
-                names_all = set()
-                newly = []
-                for n in nodes:
-                    nm = n.get('name') or ''
-                    if not nm:
-                        continue
-                    names_all.add(nm)
-                    if nm in alive_set:
-                        streak.pop(nm, None)
+            rate = len(alive) / float(len(names)) if names else 0.0
+            if not alive or rate < DEAD_PRUNE_MIN_ALIVE_RATE:
+                msg = '[自动清理] 本轮 group delay 存活率异常低（%d/%d），疑似测速失真，跳过计轮/剔除' % (len(alive), len(names))
+                print(msg)
+                log_error('test_all_delays', None, msg)
+            else:
+                # 候选：本轮不在 got 里的，或已有 streak 的（哪怕本轮在 got 里也要复测确认）
+                cands = [nm for nm in names if nm and (nm not in alive or nm in streak)]
+                retest_ok = {}
+                if cands:
+                    with ThreadPoolExecutor(max_workers=8) as ex:
+                        futs = {ex.submit(delay_one, nm, None, DEAD_PRUNE_RETEST_TIMEOUT): nm for nm in cands}
+                        for f in as_completed(futs):
+                            nm = futs[f]
+                            try:
+                                retest_ok[nm] = f.result() > 0
+                            except Exception:
+                                retest_ok[nm] = False
+                with _STATE_LOCK:
+                    st = state()
+                    streak = st.get('dead_streak') if isinstance(st.get('dead_streak'), dict) else {}
+                    pr = st.get('dead_pruned') if isinstance(st.get('dead_pruned'), dict) else {}
+                    new_streak, new_pr, newly, skipped = dead_prune_decide(
+                        names, alive, retest_ok, streak, pr, time.time())
+                    if skipped:
+                        print('[自动清理] %s，跳过计轮/剔除' % skipped)
                     else:
-                        cnt = int(streak.get(nm) or 0) + 1
-                        streak[nm] = cnt
-                        if cnt >= DEAD_PRUNE_ROUNDS and nm not in pr:
-                            pr[nm] = time.time()
-                            newly.append(nm)
-                for k in [k for k in streak if k not in names_all]:
-                    streak.pop(k, None)
-                st['dead_streak'] = streak
-                st['dead_pruned'] = pr
-                if newly:
-                    st['dead_prune_pending'] = True
-                    print('[自动清理] 连续 %d 轮测速不通的 %d 个节点已记入剔除名单（%d 小时后放回重测）'
-                          % (DEAD_PRUNE_ROUNDS, len(newly), DEAD_PRUNE_TTL // 3600))
-                save_state()
+                        st['dead_streak'] = new_streak
+                        st['dead_pruned'] = new_pr
+                        if newly:
+                            st['dead_prune_pending'] = True
+                            print('[自动清理] 连续 %d 轮显式复测不通的 %d 个节点已记入剔除名单（%d 小时后放回重测）'
+                                  % (DEAD_PRUNE_ROUNDS, len(newly), DEAD_PRUNE_TTL // 3600))
+                        save_state()
         except Exception as e:
             print('[自动清理] 记录失败（忽略）：%s' % e)
             log_error('test_all_delays', e, '自动清理记录失败')
