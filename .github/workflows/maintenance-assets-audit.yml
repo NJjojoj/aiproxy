@@ -1,4 +1,4 @@
-name: Repository asset optimization and history audit
+name: Repository asset optimization and history audit # v2
 
 on:
   push:
