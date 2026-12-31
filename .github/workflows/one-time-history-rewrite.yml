@@ -64,7 +64,7 @@ jobs:
           name: aiproxy-pre-history-rewrite-bundle
           path: ${{ runner.temp }}/aiproxy-pre-history-rewrite.bundle
           retention-days: 90
-      - name: Preflight all branch and tag updates
+      - name: Preflight all branch and tag updates from fresh mirror snapshot
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
