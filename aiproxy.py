@@ -3430,190 +3430,79 @@ ipinfo.io
 api.ipapi.is
 """
 
-AI_DOMAIN_RULES = """# aiproxy 分流域名（只写走代理的域名；不在列表里的一律 DIRECT）
-# 每行一个域名后缀；以 # 开头为注释
-# ---- 以下为国内可达的例外，强制直连（放最前） ----
-@DIRECT google.cn
-@DIRECT googleapis.cn
-@DIRECT gstatic.cn
-@DIRECT google-analytics-cn.com
-@DIRECT googletagmanager-cn.com
-@DIRECT www.googleapis.cn
-# ---- Google / Gemini 网页 ----
-google.com
-googleapis.com
-gstatic.com
-googleusercontent.com
-google.ai
-google.dev
-deepmind.com
-deepmind.google
-g.co
-goo.gle
-ggpht.com
-gvt1.com
-gvt2.com
-gvt3.com
-app-measurement.com
-crashlytics.com
-firebaseio.com
-withgoogle.com
-tensorflow.org
-kaggle.com
-android.com
-chromium.org
-chrome.com
-v8.dev
-googlesource.com
-youtube.com
-youtu.be
-ytimg.com
-googlevideo.com
-youtube-nocookie.com
-recaptcha.net
-2mdn.net
-# ---- OpenAI ----
-openai.com
-chatgpt.com
-oaistatic.com
-oaiusercontent.com
-sora.com
-# ---- Anthropic ----
-anthropic.com
-claude.ai
-claudeusercontent.com
-# ---- xAI / Grok / X ----
-x.ai
-grok.com
-twitter.com
-x.com
-twimg.com
-t.co
-# ---- Perplexity / Mistral / Meta / 其他 AI ----
-perplexity.ai
-pplx.ai
-mistral.ai
-lechat.io
-meta.ai
-groq.com
-openrouter.ai
-together.ai
-together.xyz
-fireworks.ai
-deepinfra.com
-replicate.com
-replicate.delivery
-fal.ai
-fal.run
-modal.com
-huggingface.co
-hf.co
-civitai.com
-midjourney.com
-elevenlabs.io
-suno.com
-suno.ai
-runwayml.com
-stability.ai
-leonardo.ai
-luma.ai
-gamma.app
-notion.so
-notion.site
-character.ai
-poe.com
-you.com
-phind.com
-devin.ai
-replit.com
-replit.dev
-v0.dev
-vercel.com
-ai-gateway.vercel.sh
-# ---- 编程 AI / 开发工具 ----
-github.com
-githubusercontent.com
-github.io
-githubassets.com
-github.dev
-githubcloud.com
-ghcr.io
-pkg.github.com
-copilot.microsoft.com
-sydney.bing.com
-edgeservices.bing.com
-cloud.microsoft
-cursor.com
-cursor.sh
-api2.cursor.sh
-codeium.com
-exafunction.com
-windsurf.com
-jetbrains.com
-jetbrains.ai
-tabnine.com
-sourcegraph.com
-ollama.com
-docker.com
-docker.io
-gcr.io
-quay.io
-registry.k8s.io
-k8s.io
-nvcr.io
-# ---- 文档 / 社区 / 消息（国内常被墙） ----
-arxiv.org
-openreview.net
-paperswithcode.com
-connectedpapers.com
-semanticscholar.org
-researchgate.net
-wikipedia.org
-wikimedia.org
-reddit.com
-redd.it
-medium.com
-discord.com
-discordapp.com
-discordapp.net
-telegram.org
-t.me
-telegram.me
-# ---- 出口 IP 归属查询（控制台 IP 信息卡：主源 + HTTPS 回退，都必须走代理组，查到的才是代理出口） ----
-ip-api.com
-ipwho.is
-api.ip.sb
-free.freeipapi.com
-ipinfo.io
-api.ipapi.is
-"""
 
-
-DEFAULT_GOOGLE_RULES = """# aiproxy Google / Gemini 网页域名表（走 AI 组，只保证网页能打开）
-# 语法：@AI 域名 → 走 AI 组（境外节点，保证网页能打开）
-# 生效顺序：ai-domains.txt → 本文件
+DEFAULT_GOOGLE_RULES = """# aiproxy Google / Gemini 专用域名表（从 ai-domains.txt 拆出）
+# 语法同 ai-domains.txt：@AI 域名 → 走 Google 专组（默认最快，可单独锁地区池）
+# 生效顺序：主表 @DIRECT 例外 → 本文件（@AI 先于 googleapis.com 等父域）→ 主表其余 AI 域名 → 内置通用表
 # ------------------------------------------------------------------
 @AI gemini.google.com
 @AI aistudio.google.com
 @AI generativelanguage.googleapis.com
+@AI generativeai.google
 @AI aiplatform.googleapis.com
 @AI ai.google.dev
 @AI makersuite.google.com
+@AI bard.google.com
+@AI cloudcode-pa.googleapis.com
+@AI alkalimakersuite-pa.googleapis.com
+@AI alkalimakersuite-pa.sandbox.google.com
+@AI geller-pa.googleapis.com
+@AI proactivebackend-pa.googleapis.com
+@AI geminiweb-pa.clients6.google.com
+@AI geminiweb-pa.clients.google.com
 @AI notebooklm.google
+@AI notebooklm-pa.googleapis.com
 @AI deepmind.com
 @AI deepmind.google
+@AI google.ai
 @AI apis.google.com
 @AI accounts.google.com
+@AI autopush-prod-dal-1.sandbox.google.com
+# ---- 2026-12-18：Gemini 网页登录整站同出口（避免 Google 各域名落到不同节点，出口 IP 中途变化触发 /sorry 异常流量拦截）----
+# 覆盖登录页、静态资源、验证码、账号中心、Google 主域及常见地区域
+@AI google.com
+@AI google.com.hk
+@AI google.com.tw
+@AI google.co.jp
+@AI google.co.uk
+@AI google.de
+@AI google.com.sg
+@AI gstatic.com
+@AI googleusercontent.com
+@AI googleapis.com
+@AI ggpht.com
+@AI gvt1.com
+@AI gvt2.com
+@AI recaptcha.net
+@AI clients6.google.com
+@AI clients.google.com
+@AI accounts.youtube.com
+@AI g.co
 """
 
 
 def write_default_rules():
+    """仅在规则文件不存在时写默认表；已存在的用户文件绝不覆盖（覆盖前先留 .bak）。
+
+    返回 True 表示写了文件，False 表示文件已存在、未动。
+    """
     os.makedirs(os.path.dirname(RULES_PATH), exist_ok=True)
-    with open(RULES_PATH, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(DEFAULT_RULES)
+    wrote = False
+    if os.path.exists(RULES_PATH):
+        # 用户已有自定义规则：只备份一份 .bak 供回滚，不覆盖
+        try:
+            shutil.copy2(RULES_PATH, RULES_PATH + '.bak')
+        except OSError:
+            pass
+    else:
+        with open(RULES_PATH, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(DEFAULT_RULES)
+        wrote = True
     if not os.path.exists(RULES_GOOGLE_PATH):
         with open(RULES_GOOGLE_PATH, 'w', encoding='utf-8', newline='\n') as f:
             f.write(DEFAULT_GOOGLE_RULES)
+        wrote = True
+    return wrote
 
 
 REJECT_DOMAINS = [
