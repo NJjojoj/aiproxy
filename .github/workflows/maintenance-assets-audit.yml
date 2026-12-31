@@ -1,6 +1,9 @@
 name: Repository asset optimization and history audit # v2
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - maintenance/assets-history-cleanup
