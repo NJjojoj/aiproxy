@@ -461,6 +461,11 @@ def build_core_config():
         'use-hosts': True,
         'use-system-hosts': True,
     }
+    # 2027-01-01（P0-2）：AI/Google 登录域走境外 DoH 经 AI 组解析（nameserver-policy）。
+    # 注意：mihomo 对同一域名并发查询列表里的所有上游、谁先回用谁，所以这里只放境外 DoH，
+    # 不能把国内 DoH 塞进同一个列表当「回退」（实测国内会抢答返回污染结果）。
+    if c.get('dns_ai_policy', True):
+        dns['nameserver-policy'] = {d: list(AI_DNS_OVERSEAS) for d in AI_DNS_POLICY_DOMAINS}
     ns = c.get('dns_nameserver') or []
     if isinstance(ns, list) and ns:
         dns['nameserver'] = [str(x) for x in ns]
