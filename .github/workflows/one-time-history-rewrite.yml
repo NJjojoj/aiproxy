@@ -1,0 +1,84 @@
+name: One-time Git history cleanup
+on:
+  push:
+    branches:
+      - maintenance/assets-history-cleanup
+    paths:
+      - .github/workflows/one-time-history-rewrite.yml
+permissions:
+  contents: write
+  actions: write
+jobs:
+  rewrite:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Install git-filter-repo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-filter-repo
+      - name: Mirror clone all branches and tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --mirror "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" repo.git
+          git --git-dir=repo.git show-ref > "$RUNNER_TEMP/original-refs.txt"
+      - name: Create downloadable full-history backup
+        run: |
+          git --git-dir=repo.git bundle create "$RUNNER_TEMP/aiproxy-pre-history-rewrite.bundle" --all
+          git --git-dir=repo.git bundle verify "$RUNNER_TEMP/aiproxy-pre-history-rewrite.bundle"
+      - name: Remove this one-time workflow from maintenance branch
+        run: |
+          git --git-dir=repo.git worktree add "$RUNNER_TEMP/control" refs/heads/maintenance/assets-history-cleanup
+          cd "$RUNNER_TEMP/control"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm .github/workflows/one-time-history-rewrite.yml
+          git add -A
+          git commit -m "chore: remove one-time history rewrite workflow"
+      - name: Remove only obsolete 1.1.x Windows ZIP blobs from every commit
+        run: |
+          git --git-dir=repo.git filter-repo --force --path-regex '^aiproxy-1\\.1\\.[0-9]+-win-x64\\.zip$' --invert-paths
+          git --git-dir=repo.git remote add origin "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
+      - name: Verify all refs and ensure only targeted paths were removed
+        run: |
+          git --git-dir=repo.git fsck --full
+          if git --git-dir=repo.git rev-list --objects --all | grep -E ' aiproxy-1\\.1\\.[0-9]+-win-x64\\.zip$'; then
+            echo 'Obsolete ZIP paths still exist in reachable history' >&2
+            exit 1
+          fi
+          git --git-dir=repo.git worktree add "$RUNNER_TEMP/verify" refs/heads/main
+          cd "$RUNNER_TEMP/verify"
+          python -m py_compile aiproxy.py
+          python tools/build.py --check
+          python -m unittest discover -s tests -v
+          for f in tools/test_*.py; do python "$f"; done
+      - name: Upload pre-rewrite bundle before updating GitHub refs
+        uses: actions/upload-artifact@v4
+        with:
+          name: aiproxy-pre-history-rewrite-bundle
+          path: ${{ runner.temp }}/aiproxy-pre-history-rewrite.bundle
+          retention-days: 90
+      - name: Force-update every branch and tag with leases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd repo.git
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          while read -r oldsha ref; do
+            case "$ref" in
+              refs/heads/*|refs/tags/*)
+                if git show-ref --verify --quiet "$ref"; then
+                  git push origin "--force-with-lease=${ref}:${oldsha}" "${ref}:${ref}"
+                else
+                  echo "Ref missing after rewrite: $ref" >&2
+                  exit 1
+                fi
+                ;;
+            esac
+          done < "$RUNNER_TEMP/original-refs.txt"
+      - name: Report rewritten repository refs
+        run: |
+          git --git-dir=repo.git count-objects -vH
+          git --git-dir=repo.git for-each-ref --format='%(refname) %(objectname)'
