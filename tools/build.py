@@ -35,6 +35,10 @@ MODULES = (
 )
 
 
+def _lf(data):
+    return data.replace(b'\r\n', b'\n')
+
+
 def build_bytes():
     parts = []
     for name in MODULES:
@@ -42,7 +46,7 @@ def build_bytes():
         if not os.path.isfile(path):
             raise SystemExit('缺少模块：%s' % path)
         with open(path, 'rb') as f:
-            parts.append(f.read().replace(b'\r\n', b'\n'))
+            parts.append(_lf(f.read()))
     return b''.join(parts)
 
 
@@ -55,7 +59,7 @@ def main(argv):
     if '--check' in argv:
         try:
             with open(OUT_PATH, 'rb') as f:
-                current = f.read()
+                current = _lf(f.read())
         except OSError:
             current = None
         if current != data:
