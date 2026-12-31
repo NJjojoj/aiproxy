@@ -37,14 +37,17 @@ jobs:
           rm .github/workflows/one-time-history-rewrite.yml
           git add -A
           git commit -m "chore: remove one-time history rewrite workflow"
+          cd -
+          git --git-dir=repo.git worktree remove --force "$RUNNER_TEMP/control"
+          git --git-dir=repo.git worktree prune
       - name: Remove only obsolete 1.1.x Windows ZIP blobs from every commit
         run: |
-          git --git-dir=repo.git filter-repo --force --path-regex '^aiproxy-1\\.1\\.[0-9]+-win-x64\\.zip$' --invert-paths
+          git --git-dir=repo.git filter-repo --force --path-regex '^aiproxy-1\.1\.[0-9]+-win-x64\.zip$' --invert-paths
           git --git-dir=repo.git remote add origin "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
       - name: Verify all refs and ensure only targeted paths were removed
         run: |
           git --git-dir=repo.git fsck --full
-          if git --git-dir=repo.git rev-list --objects --all | grep -E ' aiproxy-1\\.1\\.[0-9]+-win-x64\\.zip$'; then
+          if git --git-dir=repo.git rev-list --objects --all | grep -E ' aiproxy-1\.1\.[0-9]+-win-x64\.zip$'; then
             echo 'Obsolete ZIP paths still exist in reachable history' >&2
             exit 1
           fi
@@ -54,12 +57,28 @@ jobs:
           python tools/build.py --check
           python -m unittest discover -s tests -v
           for f in tools/test_*.py; do python "$f"; done
+          cd -
+          git --git-dir=repo.git worktree remove --force "$RUNNER_TEMP/verify"
+          git --git-dir=repo.git worktree prune
       - name: Upload pre-rewrite bundle before updating GitHub refs
         uses: actions/upload-artifact@v4
         with:
           name: aiproxy-pre-history-rewrite-bundle
           path: ${{ runner.temp }}/aiproxy-pre-history-rewrite.bundle
           retention-days: 90
+      - name: Preflight all branch and tag updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd repo.git
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          while read -r oldsha ref; do
+            case "$ref" in
+              refs/heads/*|refs/tags/*)
+                git push --dry-run origin "--force-with-lease=${ref}:${oldsha}" "${ref}:${ref}"
+                ;;
+            esac
+          done < "$RUNNER_TEMP/original-refs.txt"
       - name: Force-update every branch and tag with leases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,12 +88,7 @@ jobs:
           while read -r oldsha ref; do
             case "$ref" in
               refs/heads/*|refs/tags/*)
-                if git show-ref --verify --quiet "$ref"; then
-                  git push origin "--force-with-lease=${ref}:${oldsha}" "${ref}:${ref}"
-                else
-                  echo "Ref missing after rewrite: $ref" >&2
-                  exit 1
-                fi
+                git push origin "--force-with-lease=${ref}:${oldsha}" "${ref}:${ref}"
                 ;;
             esac
           done < "$RUNNER_TEMP/original-refs.txt"
