@@ -45,3 +45,11 @@
 @AI clients.google.com
 @AI accounts.youtube.com
 @AI g.co
+
+# ---- Google Antigravity（2026-12-31 官方 networking 文档 https://antigravity.google/docs/business/networking/）----
+# 登录/授权、BYOID 的 auth.cloud.google，以及 App/CLI 自动更新域（run.app）；antigravity.google.com 已被 @AI google.com 覆盖
+@AI antigravity.google
+@AI auth.cloud.google
+@AI antigravity-hub-auto-updater-974169037036.us-central1.run.app
+@AI antigravity-cli-auto-updater-974169037036.us-central1.run.app
+@AI antigravity-ide-auto-updater-974169037036.us-central1.run.app
