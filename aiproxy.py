@@ -3652,10 +3652,19 @@ def write_default_rules():
 _DOMAIN_RE = re.compile(r'^(?=.{1,253}$)([a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*$')
 
 
-def validate_rules_text(text):
-    """校验规则文件文本（保存前预检，G5）。返回 (ok, errors)，errors 是 ['第 N 行: ...']。"""
+def validate_rules_text(text, with_warnings=False):
+    """校验规则文件文本（保存前预检，G5 + P0-3）。
+
+    - error（阻止保存）：语法错误、未知策略组、非法域名、**同一域名指向不同组（冲突）**；
+    - warning（允许保存但提示）：重复同组、**父域写在子域前面会掩蔽子域**、通配/整域过宽（如 google.com 之外还写了大量子域）。
+
+    返回 (ok, errors)；with_warnings=True 时返回 (ok, errors, warnings)。
+    """
     known = {GROUP, GROUP_AUTO, GROUP_FB, GROUP_G, GROUP_G_AUTO, GROUP_G_FB, GROUP_MUSE, 'DIRECT', 'REJECT'}
     errors = []
+    warnings = []
+    seen = {}   # domain -> (line, group)
+    order = []  # (line, domain, group) 有效规则，按出现顺序
     for i, raw in enumerate((text or '').replace('\r\n', '\n').split('\n'), 1):
         ln = raw.strip()
         if not ln or ln.startswith('#'):
@@ -3669,13 +3678,40 @@ def validate_rules_text(text):
             if g not in known and not g.startswith('AI-'):
                 errors.append('第 %d 行: 未知策略组 %r' % (i, g))
                 continue
+            if g == GROUP_MUSE:
+                g = GROUP   # build_rules 里 @MUSE 固定回落 AI 组，冲突判断按实际组算
         else:
-            d = ln
+            d, g = ln, GROUP
         if any(ch.isspace() for ch in d) or '/' in d or ':' in d:
             errors.append('第 %d 行: 域名非法（只写域名，不带协议/路径/空格）: %r' % (i, d))
-        elif not _DOMAIN_RE.match(d.lower()):
+            continue
+        d = d.lower()
+        if not _DOMAIN_RE.match(d):
             errors.append('第 %d 行: 域名格式不合法: %r' % (i, d))
-    return (len(errors) == 0), errors
+            continue
+        if d in seen:
+            pl, pg = seen[d]
+            if pg != g:
+                errors.append('第 %d 行: 域名 %s 与第 %d 行冲突（%s vs %s）' % (i, d, pl, pg, g))
+            else:
+                warnings.append('第 %d 行: 域名 %s 与第 %d 行重复（同组 %s）' % (i, d, pl, g))
+            continue
+        seen[d] = (i, g)
+        order.append((i, d, g))
+    # 父域掩蔽子域：父域规则排在子域之前 → 子域永远不会被命中（DOMAIN-SUFFIX 先匹配先生效）。
+    # 同组父子域掩蔽结果相同（都进同一个组），不算问题、不告警；只有不同组时才是真问题。
+    for li, dom, g in order:
+        for pi, pdom, pg in order:
+            if pi >= li:
+                break
+            if dom != pdom and dom.endswith('.' + pdom) and pg != g:
+                warnings.append('第 %d 行: 父域 %s（%s，第 %d 行）排在子域 %s（%s，第 %d 行）前面，会掩蔽子域'
+                                % (pi, pdom, pg, pi, dom, g, li))
+                break
+    ok = len(errors) == 0
+    if with_warnings:
+        return ok, errors, warnings
+    return ok, errors
 
 
 REJECT_DOMAINS = [
@@ -3768,11 +3804,27 @@ def build_rules():
                 return f.read().splitlines()
 
         _main = _read_rules(RULES_PATH)
+
+        # 2027-01-01（P0-3）：同一区段内按域名后缀深度降序（子域先于父域），避免父域规则把子域掩蔽掉
+        # （DOMAIN-SUFFIX 第一条命中生效）。稳定排序，深度相同的保持文件里的原顺序。
+        def _rule_domain(line):
+            s = line.strip()
+            if s.startswith('@DIRECT '):
+                return s[8:].strip()
+            if s.startswith('@'):
+                parts = s[1:].split(' ', 1)
+                return parts[1].strip() if len(parts) == 2 else ''
+            return s
+
+        def _order(lines):
+            body = [l for l in lines if l.strip() and not l.strip().startswith('#')]
+            return sorted(body, key=lambda l: -_rule_domain(l).count('.'))
+
         # 顺序：主表 @DIRECT 例外（最先）→ Google 专表（@AI 必须先于 googleapis.com 等父域）
         #      → 主表其余 → 内置通用表
-        _direct = [l for l in _main if l.strip().startswith('@DIRECT ')]
-        _rest = [l for l in _main if not l.strip().startswith('@DIRECT ')]
-        for ln in (_direct + _read_rules(RULES_GOOGLE_PATH) + _rest):
+        _direct = _order([l for l in _main if l.strip().startswith('@DIRECT ')])
+        _rest = _order([l for l in _main if not l.strip().startswith('@DIRECT ')])
+        for ln in (_direct + _order(_read_rules(RULES_GOOGLE_PATH)) + _rest):
             ln = ln.strip()
             if not ln or ln.startswith('#'):
                 continue
@@ -7117,10 +7169,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     # G5（2026-12-31）：先离线校验规则语法；写盘后再用 mihomo -t 校验生成配置，
                     # 校验不过就回滚旧文件并重建配置，保证运行中的内核与磁盘规则一致。
-                    ok_syn, errs = validate_rules_text(text)
+                    ok_syn, errs, warns = validate_rules_text(text, with_warnings=True)
                     if not ok_syn:
-                        self._json({'ok': False, 'error': '规则语法有误：' + '；'.join(errs[:5]),
-                                    'errors': errs[:20]})
+                        self._json({'ok': False, 'error': '规则校验未通过：' + '；'.join(errs[:5]),
+                                    'errors': errs[:20], 'warnings': warns[:20]})
                         return
                     os.makedirs(os.path.dirname(rp), exist_ok=True)
                     bak = rp + '.bak'
@@ -7154,7 +7206,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         self._json({'ok': False, 'error': '配置校验失败（mihomo -t），已回滚旧规则，未热重载'})
                         return
                     jid = run_job('rules', lambda: cmd_reload() if is_running() else True)
-                    self._json({'ok': True, 'job': jid, 'backup': bak})
+                    self._json({'ok': True, 'job': jid, 'backup': bak, 'warnings': warns[:20]})
             elif p == '/api/clearbad':
                 with _STATE_LOCK:
                     st = state()

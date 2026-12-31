@@ -80,6 +80,17 @@ class BuildRulesTest(unittest.TestCase):
         # @AI-US 组存在 → 保留
         self.assertEqual('AI-US', self._match(rules, 'api.openai.com'))
 
+    def test_child_rule_ordered_before_parent(self):
+        # 文件里父域写在子域前面（google.com 在第 2 行，@AI gemini.google.com 在第 3 行），
+        # build_rules 必须把子域排到父域前面，否则子域规则永远命中不到。
+        with open(ap.RULES_PATH, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('google.com\n@AI gemini.google.com\n')
+        rules = ap.build_rules()
+        idx_child = rules.index('DOMAIN-SUFFIX,gemini.google.com,AI')
+        idx_parent = rules.index('DOMAIN-SUFFIX,google.com,AI')
+        self.assertLess(idx_child, idx_parent)
+        self.assertEqual('AI', self._match(rules, 'gemini.google.com'))
+
 
 class AiLockTest(unittest.TestCase):
     def _conf(self, **over):

@@ -731,10 +731,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     # G5（2026-12-31）：先离线校验规则语法；写盘后再用 mihomo -t 校验生成配置，
                     # 校验不过就回滚旧文件并重建配置，保证运行中的内核与磁盘规则一致。
-                    ok_syn, errs = validate_rules_text(text)
+                    ok_syn, errs, warns = validate_rules_text(text, with_warnings=True)
                     if not ok_syn:
-                        self._json({'ok': False, 'error': '规则语法有误：' + '；'.join(errs[:5]),
-                                    'errors': errs[:20]})
+                        self._json({'ok': False, 'error': '规则校验未通过：' + '；'.join(errs[:5]),
+                                    'errors': errs[:20], 'warnings': warns[:20]})
                         return
                     os.makedirs(os.path.dirname(rp), exist_ok=True)
                     bak = rp + '.bak'
@@ -768,7 +768,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                         self._json({'ok': False, 'error': '配置校验失败（mihomo -t），已回滚旧规则，未热重载'})
                         return
                     jid = run_job('rules', lambda: cmd_reload() if is_running() else True)
-                    self._json({'ok': True, 'job': jid, 'backup': bak})
+                    self._json({'ok': True, 'job': jid, 'backup': bak, 'warnings': warns[:20]})
             elif p == '/api/clearbad':
                 with _STATE_LOCK:
                     st = state()
