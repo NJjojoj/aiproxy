@@ -102,6 +102,15 @@ FAKE_IP_DOMAINS = ['+.muse.ai',
                    '+.anthropic.com', '+.claude.ai',
                    '+.gemini.google.com', '+.aistudio.google.com', '+.generativelanguage.googleapis.com',
                    '+.antigravity.google', '+.antigravity.google.com']
+# 2027-01-01（P0-2，Muse/Helium 复核）：DNS 分流名单 —— 这些域名（AI 登录域 + Google 登录）用境外 DoH
+# 经 AI 组解析（nameserver-policy），避免国内 DoH 被抢答/污染导致登录失败或出口地区误判。
+# 范围先收窄到登录/授权相关域；其余域名仍走国内 DoH。境外 DoH 只写境外上游（mihomo 并发查询，写国内会抢答）。
+AI_DNS_POLICY_DOMAINS = [
+    '+.accounts.google.com', '+.gemini.google.com', '+.aistudio.google.com',
+    '+.generativelanguage.googleapis.com', '+.antigravity.google', '+.antigravity.google.com',
+    '+.auth.cloud.google', '+.muse.ai', '+.openai.com', '+.chatgpt.com', '+.anthropic.com', '+.claude.ai',
+]
+AI_DNS_OVERSEAS = ['https://dns.google/dns-query#AI', 'https://cloudflare-dns.com/dns-query#AI']
 # 2026-12-21 DNS 优化：国内 DoH 双活（阿里 + 腾讯），直连解析 / 节点域名解析 / DNS 自检共用一份定义
 DNS_CN_DEFAULT = ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query']
 # DNS 自检代表域名：AI 登录域名应回 fake-ip（198.18.0.0/16），国内 / 普通外网应回真实 IP
@@ -251,6 +260,7 @@ DEFAULTS = {
     'tun_stack': 'system',     # TUN 协议栈：system / gvisor / mixed
     'dns_nameserver': [],      # 自定义 DNS（留空用默认）
     'dns_fake_ip': True,       # DNS fake-ip（减少连接延迟，Clash Verge 默认开）
+    'dns_ai_policy': True,     # AI/Google 登录域走境外 DoH 经 AI 组解析（nameserver-policy，2027-01-01 加）
     # 自定义验证目标（照 Clash Verge test_list 模式）：[{'name','url','core':bool}]，空/缺省用内置表
     'verify_ai': [],
     'verify_global': [],
@@ -4080,6 +4090,11 @@ def build_core_config():
         'use-hosts': True,
         'use-system-hosts': True,
     }
+    # 2027-01-01（P0-2）：AI/Google 登录域走境外 DoH 经 AI 组解析（nameserver-policy）。
+    # 注意：mihomo 对同一域名并发查询列表里的所有上游、谁先回用谁，所以这里只放境外 DoH，
+    # 不能把国内 DoH 塞进同一个列表当「回退」（实测国内会抢答返回污染结果）。
+    if c.get('dns_ai_policy', True):
+        dns['nameserver-policy'] = {d: list(AI_DNS_OVERSEAS) for d in AI_DNS_POLICY_DOMAINS}
     ns = c.get('dns_nameserver') or []
     if isinstance(ns, list) and ns:
         dns['nameserver'] = [str(x) for x in ns]
