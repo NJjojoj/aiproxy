@@ -100,7 +100,8 @@ VERSION_LABEL = 'V1.1.18 正式版'
 FAKE_IP_DOMAINS = ['+.muse.ai',
                    '+.openai.com', '+.chatgpt.com', '+.oaistatic.com', '+.oaiusercontent.com',
                    '+.anthropic.com', '+.claude.ai',
-                   '+.gemini.google.com', '+.aistudio.google.com', '+.generativelanguage.googleapis.com']
+                   '+.gemini.google.com', '+.aistudio.google.com', '+.generativelanguage.googleapis.com',
+                   '+.antigravity.google', '+.antigravity.google.com']
 # 2026-12-21 DNS 优化：国内 DoH 双活（阿里 + 腾讯），直连解析 / 节点域名解析 / DNS 自检共用一份定义
 DNS_CN_DEFAULT = ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query']
 # DNS 自检代表域名：AI 登录域名应回 fake-ip（198.18.0.0/16），国内 / 普通外网应回真实 IP
